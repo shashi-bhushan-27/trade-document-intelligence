@@ -1,0 +1,5 @@
+openai>=1.40
+pydantic>=2.7
+
+# testing
+pytest>=8.0
