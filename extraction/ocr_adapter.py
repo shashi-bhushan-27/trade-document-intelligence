@@ -16,8 +16,6 @@ from typing import Any, Iterable, Mapping
 
 from extraction.schemas import DocumentType, OCRDocument, OCRPage
 
-# Confidence ceiling for a type inferred from the text. An upstream classifier
-# that states the type explicitly is trusted more than keyword evidence.
 DETECTED_TYPE_MAX_CONFIDENCE = 0.9
 
 _TEXT_KEYS = ("text", "full_text", "raw_text", "ocr_text", "content")
@@ -28,8 +26,6 @@ _DOCUMENT_TYPE_KEYS = ("document_type", "doc_type", "type", "classification", "c
 _CONFIDENCE_KEYS = ("confidence", "ocr_confidence", "mean_confidence", "score")
 _SEGMENT_KEYS = ("blocks", "lines", "words", "segments")
 
-# Keyed on the label with punctuation reduced to single spaces, so "e-way bill",
-# "eway_bill" and "E Way Bill" all resolve to the same type.
 _TYPE_ALIASES = {
     "invoice": DocumentType.INVOICE,
     "tax invoice": DocumentType.INVOICE,

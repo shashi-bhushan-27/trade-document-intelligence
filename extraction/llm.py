@@ -111,7 +111,7 @@ class OpenAIExtractionClient:
     def _build_client(self) -> Any:
         try:
             from openai import OpenAI
-        except ImportError as error:  # pragma: no cover - depends on the install
+        except ImportError as error:
             raise LLMNotConfiguredError("the openai package is not installed") from error
         return OpenAI(
             api_key=self._config.api_key,
@@ -137,7 +137,7 @@ class OpenAIExtractionClient:
                     "json_schema": {"name": schema_name, "schema": schema, "strict": True},
                 },
             )
-        except Exception as error:  # provider errors, timeouts, transport failures
+        except Exception as error:
             raise LLMRequestError(sanitize_error(error)) from error
 
         return _parse_json_content(_first_message_content(response))

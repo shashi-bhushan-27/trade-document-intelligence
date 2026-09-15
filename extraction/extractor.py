@@ -49,12 +49,10 @@ from extraction.validation import comparison_key, validate
 
 logger = logging.getLogger(__name__)
 
-#: Warning codes surfaced on the result when extraction ran degraded.
 WARNING_MODEL_UNAVAILABLE = "model_extraction_unavailable"
 WARNING_MODEL_FAILED = "model_extraction_failed"
 WARNING_RULES_ONLY = "rules_only_extraction"
 
-#: Strings a model may return to mean "no value". They are never used as values.
 _NULL_TOKENS = frozenset(
     {"", "null", "none", "n/a", "na", "nil", "not found", "not available", "unknown", "-", "--"}
 )
@@ -133,8 +131,6 @@ class DocumentExtractor:
             for spec in specs_for(resolved_type)
         }
 
-        # Validating through the per-document-type schema guarantees the caller
-        # receives exactly the fields that document type promises.
         document_model = model_for(resolved_type)(**fields)
         return ExtractionResult.from_document_model(
             document_model,
@@ -180,7 +176,7 @@ class DocumentExtractor:
             logger.warning("model extraction failed for %s: %s", ocr.document_id, error)
             warnings.extend([WARNING_MODEL_FAILED, WARNING_RULES_ONLY])
             return {}
-        except Exception as error:  # a third party client must not break extraction
+        except Exception as error:
             logger.warning(
                 "model extraction raised an unexpected error for %s: %s",
                 ocr.document_id,
@@ -203,7 +199,6 @@ class DocumentExtractor:
             spec.kind, str(model_value), ocr.text
         )
         if model_value and not model_supported:
-            # The document does not back this value up, so it is dropped here.
             logger.info("discarded unsupported model value for field %s", spec.name)
 
         selection = _select_value(readable, model_value if model_supported else None)
@@ -254,9 +249,7 @@ def _select_value(
     if readable and model_value:
         matched = _matching_candidate(readable, model_value)
         if matched is not None:
-            # Both sources point at the same printed value.
             return matched.value, matched.source_text, EvidenceSource.RULE_AND_MODEL, conflicting
-        # The label anchored value wins, but the disagreement is recorded.
         return readable[0].value, readable[0].source_text, EvidenceSource.RULE, True
 
     if readable:

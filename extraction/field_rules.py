@@ -27,8 +27,6 @@ from extraction.validation import (
     parse_number,
 )
 
-# Value shapes. The unresolved-glyph characters are included on purpose: a value
-# has to be captured before it can be recognised as unreadable.
 _IDENT = r"[A-Za-z0-9][A-Za-z0-9/\-_.?*]{1,31}"
 _TEXT = r"[^\n]{2,90}"
 _QTY = r"[0-9?*][0-9,?*]*(?:\.[0-9?*]+)?"
@@ -43,18 +41,14 @@ _VEHICLE = (
     r"(?:[A-Za-z]{2}[ \t-]?[0-9?*]{1,2}[ \t-]?[A-Za-z?*]{0,3}[ \t-]?[0-9?*]{4}"
     r"|[0-9]{2}[ \t-]?BH[ \t-]?[0-9?*]{4}[ \t-]?[A-Za-z]{1,2})"
 )
-# Portal numbers are twelve digits, usually printed in groups. Shorter runs are
-# captured too so a malformed number is reported rather than silently trimmed.
 _EWAY = r"[0-9?*]{2,4}(?:[ \t-]?[0-9?*]{2,4}){1,3}"
 
-# Free text values on a line frequently run into the next printed label.
 _INLINE_LABEL = re.compile(r"\s+(?=[A-Za-z][A-Za-z /.]{1,24}\s*:)")
 _LOOKS_LIKE_LABEL = re.compile(r"^[A-Za-z][A-Za-z /.]{1,24}\s*:")
 _NUMBER_IN_TEXT = re.compile(r"[0-9][0-9,]*(?:\.[0-9]+)?")
 _DATE_IN_TEXT = re.compile(_DATE)
 _WORD = re.compile(r"[A-Za-z0-9]+")
 
-# Values printed where a field is deliberately left blank.
 _PLACEHOLDER_KEYS = frozenset(
     {"NA", "NIL", "NONE", "NOTAVAILABLE", "NOTPROVIDED", "NOTAPPLICABLE", "XXX", "TBD"}
 )
@@ -93,7 +87,6 @@ class RuleCandidate:
     unreadable: bool
 
 
-# Labels shared across document types.
 _INVOICE_NO_LABEL = r"(?:tax\s*)?invoice\s*(?:number|no\.?|#|num)|inv\.?\s*(?:number|no\.?|#)|document\s*(?:number|no\.?)"
 _PO_LABEL = r"p\.?\s*o\.?\s*(?:number|no\.?|#)?|purchase\s*order\s*(?:number|no\.?|#)?|order\s*(?:number|no\.?)"
 _ITEM_LABEL = (

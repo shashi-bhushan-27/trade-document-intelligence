@@ -15,13 +15,10 @@ from enum import Enum
 
 from extraction.schemas import FieldReason
 
-#: Confidence reported when OCR could not resolve the characters of a value.
 UNREADABLE_CONFIDENCE = 0.25
 
-#: Confidence reported when a proposed value is not supported by the OCR text.
 UNSUPPORTED_CONFIDENCE = 0.2
 
-#: Values scoring below this are flagged as low confidence for downstream review.
 LOW_CONFIDENCE_THRESHOLD = 0.6
 
 
@@ -41,8 +38,6 @@ _BASE_SCORES = {
     EvidenceSource.NONE: 0.0,
 }
 
-# A format that fails its deterministic check is kept but heavily discounted.
-# ``None`` means the field has no format to check against.
 _FORMAT_FACTORS: dict[bool | None, float] = {True: 1.0, None: 0.92, False: 0.55}
 
 _CONFLICT_FACTOR = 0.65

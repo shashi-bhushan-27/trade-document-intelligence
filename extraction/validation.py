@@ -44,12 +44,8 @@ class ValidatedValue:
     format_valid: bool | None
 
 
-# Characters an OCR engine emits when it cannot resolve a glyph, plus the
-# question mark commonly used by upstream pipelines for the same purpose.
 UNREADABLE_MARKERS = re.compile(r"[?*□░�]")
 
-# Label words that must never be accepted as an identifier value. They show up
-# when a label is present but its value is missing from the OCR text.
 _IDENTIFIER_STOPWORDS = frozenset(
     {
         "NO",
@@ -74,8 +70,6 @@ _IDENTIFIER_STOPWORDS = frozenset(
 
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9/\-_.]{1,31}$")
 
-# Most Indian registrations: two state letters, an RTO number, an optional
-# series and a four digit number. Bharat series plates use a different order.
 _VEHICLE_PATTERNS = (
     re.compile(r"^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}$"),
     re.compile(r"^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$"),
@@ -217,6 +211,5 @@ def validate(kind: ValueKind, raw_value: str) -> ValidatedValue:
     if kind is ValueKind.IDENTIFIER:
         return ValidatedValue(value=candidate, format_valid=is_valid_identifier(candidate))
 
-    # Free text: the only deterministic check is that it carries actual words.
     has_words = len(candidate) >= 2 and bool(re.search(r"[A-Za-z]", candidate))
     return ValidatedValue(value=candidate, format_valid=True if has_words else False)

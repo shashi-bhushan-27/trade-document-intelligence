@@ -12,8 +12,6 @@ from typing import Any
 
 from extraction.schemas import DocumentType, field_names_for
 
-#: Upper bound on the OCR text sent to the model. Trade documents are short;
-#: anything longer is almost certainly a batch and is truncated rather than sent.
 MAX_OCR_CHARS = 20_000
 
 SYSTEM_PROMPT = """You extract structured fields from OCR text of trade documents.
