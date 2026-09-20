@@ -1,13 +1,17 @@
 from sqlalchemy.orm import Session
 
 from backend import models
-from backend.schemas import DocumentCreate, CorrectionCreate
+from backend.schemas import (
+    DocumentCreate,
+    CorrectionCreate
+)
 
 
-def create_transaction(
-    db: Session,
-    transaction_id: str
-):
+# --------------------------------------------------
+# TRANSACTIONS
+# --------------------------------------------------
+
+def create_transaction(db: Session, transaction_id: str):
     transaction = models.Transaction(
         transaction_id=transaction_id,
         status="processing"
@@ -20,10 +24,7 @@ def create_transaction(
     return transaction
 
 
-def get_transaction(
-    db: Session,
-    transaction_id: str
-):
+def get_transaction(db: Session, transaction_id: str):
     return (
         db.query(models.Transaction)
         .filter(
@@ -33,10 +34,14 @@ def get_transaction(
     )
 
 
+# --------------------------------------------------
+# DOCUMENTS
+# --------------------------------------------------
+
 def create_document(
     db: Session,
     document_data: DocumentCreate,
-    transaction_db_id: int | None = None
+    transaction_db_id: int = None
 ):
     document = models.Document(
         document_id=document_data.document_id,
@@ -44,6 +49,7 @@ def create_document(
         document_type=document_data.document_type,
         filename=document_data.source.filename,
         file_type=document_data.source.file_type,
+        file_path=document_data.file_path,
         raw_ocr_text=(
             document_data.ocr.raw_text
             if document_data.ocr
@@ -61,28 +67,10 @@ def create_document(
     db.commit()
     db.refresh(document)
 
-    for field_name, field_data in document_data.fields.items():
-        field = models.DocumentField(
-            document_id=document.id,
-            field_name=field_name,
-            field_value=str(field_data.value),
-            confidence=field_data.confidence,
-            unit=field_data.unit,
-            currency=field_data.currency
-        )
-
-        db.add(field)
-
-    db.commit()
-    db.refresh(document)
-
     return document
 
 
-def get_document(
-    db: Session,
-    document_id: str
-):
+def get_document(db: Session, document_id: str):
     return (
         db.query(models.Document)
         .filter(
@@ -92,35 +80,116 @@ def get_document(
     )
 
 
-def get_documents_by_transaction(
+# --------------------------------------------------
+# DOCUMENT FIELDS
+# --------------------------------------------------
+
+def create_document_fields(
     db: Session,
-    transaction_db_id: int
+    document,
+    fields: dict
 ):
-    return (
-        db.query(models.Document)
-        .filter(
-            models.Document.transaction_id == transaction_db_id
+    """
+    Save extracted fields into document_fields.
+    """
+
+    created_fields = []
+
+    for field_name, field_data in fields.items():
+
+        field = models.DocumentField(
+            document_id=document.id,
+            field_name=field_name,
+            field_value=(
+                str(field_data.get("value"))
+                if field_data.get("value") is not None
+                else None
+            ),
+            confidence=field_data.get("confidence"),
+            unit=field_data.get("unit"),
+            currency=field_data.get("currency")
         )
-        .all()
-    )
+
+        db.add(field)
+        created_fields.append(field)
+
+    db.commit()
+
+    for field in created_fields:
+        db.refresh(field)
+
+    return created_fields
 
 
-def create_correction(
+def get_document_field(
     db: Session,
-    correction_data: CorrectionCreate,
-    original_value: str | None,
-    original_confidence: float | None
+    document_id: str,
+    field_name: str
 ):
-    document = get_document(
-        db,
-        correction_data.document_id
-    )
+    document = get_document(db, document_id)
 
     if document is None:
         return None
 
+    for field in document.fields:
+        if field.field_name == field_name:
+            return field
+
+    return None
+
+
+# --------------------------------------------------
+# VALIDATION RESULTS
+# --------------------------------------------------
+
+def create_validation_result(
+    db: Session,
+    transaction_id: int,
+    check_type: str,
+    field_1: str = None,
+    value_1: str = None,
+    field_2: str = None,
+    value_2: str = None,
+    result: str = None,
+    difference: float = None,
+    message: str = None
+):
+    validation = models.ValidationResult(
+        transaction_id=transaction_id,
+        check_type=check_type,
+        field_1=field_1,
+        value_1=str(value_1) if value_1 is not None else None,
+        field_2=field_2,
+        value_2=str(value_2) if value_2 is not None else None,
+        result=result,
+        difference=difference,
+        message=message
+    )
+
+    db.add(validation)
+    db.commit()
+    db.refresh(validation)
+
+    return validation
+
+
+# --------------------------------------------------
+# CORRECTIONS
+# --------------------------------------------------
+
+def create_correction(
+    db: Session,
+    correction_data: CorrectionCreate,
+    original_value: str,
+    original_confidence: float
+):
     correction = models.Correction(
-        document_id=document.id,
+        document_id=(
+            get_document(
+                db,
+                correction_data.document_id
+            ).id
+        ),
         field_name=correction_data.field_name,
         original_value=original_value,
         corrected_value=correction_data.corrected_value,
@@ -131,5 +200,19 @@ def create_correction(
     db.add(correction)
     db.commit()
     db.refresh(correction)
+
+    # Update the actual document field
+    field = get_document_field(
+        db,
+        correction_data.document_id,
+        correction_data.field_name
+    )
+
+    if field:
+        field.field_value = correction_data.corrected_value
+        field.confidence = 1.0
+
+        db.commit()
+        db.refresh(field)
 
     return correction

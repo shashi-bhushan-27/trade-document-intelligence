@@ -25,6 +25,7 @@ class DocumentCreate(BaseModel):
     transaction_id: Optional[str] = None
     document_type: str
     source: DocumentSource
+    file_path: Optional[str] = None
     ocr: Optional[OCRData] = None
     fields: Dict[str, FieldData] = {}
     status: str = "processing"
