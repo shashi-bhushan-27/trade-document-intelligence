@@ -1,0 +1,12 @@
+{
+  "document_id": "DOC-C-003",
+  "text": "TAX INVOICE\n\nSupplier: Nilgiri Textiles Pvt Ltd\n\nInvoice No: INV-12?4\nInvoice Date: 18/08/2026\nPO Number: PO-55120\n\nItem: Cotton Yarn 40s\nQuantity: 300\n\nTotal Amount: 2,64,000.00\n",
+  "pages": [
+    {
+      "page": 1,
+      "text": "TAX INVOICE\n\nSupplier: Nilgiri Textiles Pvt Ltd\n\nInvoice No: INV-12?4\nInvoice Date: 18/08/2026\nPO Number: PO-55120\n\nItem: Cotton Yarn 40s\nQuantity: 300\n\nTotal Amount: 2,64,000.00\n",
+      "confidence": 0.62
+    }
+  ],
+  "confidence": 0.62
+}
