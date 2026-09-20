@@ -1,0 +1,12 @@
+{
+  "document_id": "DOC-A-001",
+  "text": "TAX INVOICE\n\nSupplier: Meridian Steel Works Pvt Ltd\nGSTIN: 27AABCM1234K1Z5\n\nBill To: Harbour Logistics Pvt Ltd\nGSTIN: 29AAECH5678M1Z2\n\nInvoice No: INV-2026-0417\nInvoice Date: 10/09/2026\nPO Number: PO-88214\n\nItem: Hot Rolled Steel Coils 3mm\nQuantity: 120\nRate: 4,250.00\n\nTotal Amount: 5,10,000.00\n",
+  "pages": [
+    {
+      "page": 1,
+      "text": "TAX INVOICE\n\nSupplier: Meridian Steel Works Pvt Ltd\nGSTIN: 27AABCM1234K1Z5\n\nBill To: Harbour Logistics Pvt Ltd\nGSTIN: 29AAECH5678M1Z2\n\nInvoice No: INV-2026-0417\nInvoice Date: 10/09/2026\nPO Number: PO-88214\n\nItem: Hot Rolled Steel Coils 3mm\nQuantity: 120\nRate: 4,250.00\n\nTotal Amount: 5,10,000.00\n",
+      "confidence": 0.96
+    }
+  ],
+  "confidence": 0.96
+}
