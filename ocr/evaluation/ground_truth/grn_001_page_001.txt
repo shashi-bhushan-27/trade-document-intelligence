@@ -1,0 +1,75 @@
+Force Intellect Pvt Ltd.
+HINJAWADI ROADBANER PUNEpincode : 491001MAHARASHTRAINDIA
+Phone : 9995333344 Telefax : 0788-4038587 Email : contact@forceintellect.com
+
+Material Receipt Note
+
+Authorized
+
+GRN NO. : GRNIProcess0001\16.03.18
+GRN DATE : 16/03/2018
+
+From,
+ABC Industries
+Kurla,MUMBAI,MAHARASHTRA,INDIA
+
+G.E. NO. : 0040/17-18/Process-[16/03/2018]
+BILL NO. : 632
+DATE : 16/03/2018
+CHALLAN NO. : 65652
+DATE : 16/03/2018
+LR NO. :
+TRANSPORTER : A.R.C.
+VEHICLE NO. : MH 12 HY 8907
+
+Sl. No.
+PO No. / Date
+Indent No/Date
+Item Code
+Item Description
+Dept.
+UOM
+Challan Qty.
+Received Qty.
+Short Qty.
+Excess Qty.
+Rejected Qty.
+Accepted Qty.
+Rate
+Discount
+Total Value
+
+1
+0050/17-18 Dt. 16/03/2018
+MMPR/001/17-18 Dt. 16/03/2018
+0501040165
+BEARING 2025
+Make : AIRMAX
+1236,1234,1235,1237,1238
+MEC
+HANI
+CAL
+KG
+5.000
+5.000
+0.000
+1.000
+4.000
+1900.00
+0.00
+7600.00
+
+Grand Total : 7600.00
+
+Authorized : Yes
+Inspection Required : Yes
+
+EDP
+PREPARED BY
+STORE MANAGER
+INSPECTED BY
+H.O.D.
+ACCOUNT MANAGER
+
+16/03/2018 06:52 pm
+Page 1 of 1
