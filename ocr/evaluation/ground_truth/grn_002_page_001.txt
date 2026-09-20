@@ -1,0 +1,118 @@
+Aarav Motors Pvt. Ltd.
+Plot No. 78, Industrial Area, Sector-12
+Bengaluru - 560078, Karnataka, India
+GSTIN: 29AARCA1234H1Z5
+Phone: +91 80 4123 4567 | Email: info@aaravmotors.com
+
+GRN No. : GRN/2025/0417
+Date : 15-08-2025
+Challan No. : 4567
+
+GOODS RECEIPT NOTE (GRN)
+
+Supplier Details :
+Precision Parts Suppliers
+No. 22, Peenya Industrial Area
+Bengaluru - 560058, Karnataka
+GSTIN : 29BSPPS5678K1Z8
+Contact : 080-2839 7711
+
+Delivery Details :
+Aarav Motors Pvt. Ltd.
+Plot No. 78, Industrial Area, Sector-12
+Bengaluru - 560078
+Department : Stores
+Received By : Ramesh Kumar
+
+Transporter : Sri Sai Logistics
+Vehicle No. : KA 01 AB 5678
+
+S.No.
+Item Description
+HSN Code
+Qty Received
+UOM
+Rate (₹)
+Amount (₹)
+
+1
+Engine Oil 5W30 (1L)
+27101980
+50
+Nos
+450.00
+22,500.00
+
+2
+Brake Pad Set (Front)
+87083000
+20
+Nos
+1,250.00
+25,000.00
+
+3
+Air Filter
+84213100
+30
+Nos
+320.00
+9,600.00
+
+4
+Fuel Filter
+84212300
+25
+Nos
+280.00
+7,000.00
+
+5
+Spark Plug
+85111000
+40
+Nos
+180.00
+7,200.00
+
+6
+Battery 12V 45Ah
+85072000
+10
+Nos
+3,500.00
+35,000.00
+
+7
+Radiator Coolant (1L)
+38200000
+15
+Nos
+350.00
+5,250.00
+
+8
+Wiper Blade Set
+85129000
+20
+Nos
+220.00
+4,400.00
+
+Sub Total : 1,15,950.00
+IGST (18%) : 20,871.00
+Total Amount : 1,36,821.00
+
+Amount in Words :
+Rupees One Lakh Thirty Six Thousand Eight Hundred Twenty One Only
+
+Remarks :
+Material received in good condition. No damage found.
+
+Prepared By
+(Suresh)
+Store Incharge
+
+Received By
+(Ramesh Kumar)
+Store Assistant

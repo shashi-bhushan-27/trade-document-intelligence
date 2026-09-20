@@ -1,0 +1,138 @@
+Vasudha Enterprises
+Plot No. 12, Green Park Industrial Estate,
+Mundra, Gujarat - 370421
+GSTIN : 24ABCFV6123K1Z8
+Email : sales@vasudhaenterprises.in | Phone: +91 97245 66789
+
+GRN No. : GRN/2025/0789
+Date : 22-08-2025
+Challan No. : 7843
+PO No. : PO/2025/1147
+
+GOODS RECEIPT NOTE (GRN)
+
+Supplier Details :
+Shree Sai Traders
+Shop No. 5, Shreeji Complex,
+Near Railway Station, Rajkot - 360001, Gujarat
+GSTIN : 24BDSPSS217F1Z6
+Contact : 0281-2467889 | 98795 44321
+Email : shreesaitraders@gmail.com
+
+Receiver Details :
+BrightTech Solutions Pvt. Ltd.
+Block C, 3rd Floor, Innovate Park,
+S.G. Highway, Ahmedabad - 380054, Gujarat
+GSTIN : 24AAGCB4478M1Z9
+Department : Purchase
+Received By : Neha Mehta
+
+Transporter : Om Logistics
+Vehicle No. : GJ 01 XX 7328
+
+S.No.
+Item Description
+HSN Code
+Qty Received
+UOM
+Rate (₹)
+Amount (₹)
+
+1
+Laptop (Dell Inspiron 15)
+84713010
+10
+Nos
+52,000.00
+5,20,000.00
+
+2
+Wireless Mouse (Logitech)
+84716060
+20
+Nos
+1,250.00
+25,000.00
+
+3
+Keyboard (Zebronics)
+84716040
+20
+Nos
+850.00
+17,000.00
+
+4
+Monitor 22" (HP)
+85285200
+10
+Nos
+8,500.00
+85,000.00
+
+5
+USB Pen Drive 64GB (Sandisk)
+85235100
+50
+Nos
+650.00
+32,500.00
+
+6
+HDMI Cable (1.5m)
+85444299
+30
+Nos
+220.00
+6,600.00
+
+7
+Network Switch 8 Port (TP-Link)
+85176290
+5
+Nos
+3,500.00
+17,500.00
+
+8
+Power Adapter (Laptop)
+85044090
+10
+Nos
+1,200.00
+12,000.00
+
+9
+Extension Board 6 Socket
+85366990
+15
+Nos
+450.00
+6,750.00
+
+10
+Chair (Office)
+94018090
+10
+Nos
+2,800.00
+28,000.00
+
+Sub Total : 7,50,350.00
+CGST (9%) : 67,531.50
+SGST (9%) : 67,531.50
+Total Amount : 8,85,413.00
+
+Amount in Words :
+Rupees Eight Lakh Eighty Five Thousand Four Hundred Thirteen Only
+
+Remarks :
+Goods received in good condition. Kindly process the payment as per agreed terms.
+
+Prepared By
+(Rohit Sharma)
+Store Incharge
+
+Received By
+(Neha Mehta)
+Purchase Executive
