@@ -2,7 +2,7 @@ from ocr.engine.paddle_engine import PaddleOCREngine
 
 
 def test_paddle_ocr():
-    image_path = "ocr/evaluation/test_documents/invoice_test.jpg"
+    image_path = "ocr/evaluation/test_documents/eway_bill_001.png"
 
 
     engine = PaddleOCREngine()

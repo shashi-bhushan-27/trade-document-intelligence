@@ -10,7 +10,7 @@ from ocr.preprocessing.preprocess import (
 
 
 TEST_IMAGE = Path(
-    "ocr/evaluation/test_documents/invoice_test.jpg"
+    "ocr/evaluation/test_documents/eway_bill_001.png"
 )
 
 

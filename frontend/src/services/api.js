@@ -1,5 +1,4 @@
 import {
-  dashboardStats,
   transactions,
 } from "../data/mockData";
 
