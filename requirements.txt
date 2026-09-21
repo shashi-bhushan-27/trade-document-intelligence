@@ -1,5 +1,11 @@
 openai>=1.40
 pydantic>=2.7
 
+# ocr
+opencv-python>=4.8
+numpy>=1.26
+PyMuPDF>=1.24
+paddleocr>=2.7
+
 # testing
 pytest>=8.0

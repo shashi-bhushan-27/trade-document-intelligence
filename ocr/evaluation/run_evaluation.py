@@ -92,13 +92,6 @@ def get_document_type(
 
     return "Unknown"
 
-    name = document_path.stem.lower()
-
-    if name.startswith("eway_bill"):
-        return "E-Way Bill"
-
-    return "Invoice"
-
 
 def evaluate_document(
     document_path: Path,
