@@ -1,0 +1,144 @@
+{
+  "valid_transaction": {
+    "transaction_id": "TX-1001-VALID",
+    "documents": {
+      "purchase_order": {
+        "document_type": "purchase_order",
+        "fields": {
+          "po_number": { "value": "PO-8821", "confidence": 0.99 },
+          "total_quantity": { "value": 500, "confidence": 0.96 }
+        }
+      },
+      "supplier_invoice": {
+        "document_type": "supplier_invoice",
+        "fields": {
+          "invoice_number": { "value": "INV-2026-0451", "confidence": 0.97 },
+          "invoice_date": { "value": "2026-08-14", "confidence": 0.95 },
+          "po_number": { "value": "PO-8821", "confidence": 0.91 },
+          "supplier_name": { "value": "Greenfield Agro Traders", "confidence": 0.88 },
+          "quantity": { "value": 500, "confidence": 0.92 },
+          "invoice_amount": { "value": 42500.0, "confidence": 0.94 }
+        }
+      },
+      "e_way_bill": {
+        "document_type": "e_way_bill",
+        "fields": {
+          "eway_bill_number": { "value": "EWB-991823", "confidence": 0.99 },
+          "invoice_number": { "value": "INV-2026-0451", "confidence": 0.98 },
+          "vehicle_number": { "value": "KA-01-AB-1234", "confidence": 0.95 }
+        }
+      },
+      "grn": {
+        "document_type": "grn",
+        "fields": {
+          "grn_number": { "value": "GRN-4412", "confidence": 0.96 },
+          "vehicle_number": { "value": "KA-01-AB-1234", "confidence": 0.94 },
+          "received_quantity": { "value": 500, "confidence": 0.91 },
+          "net_weight": { "value": 2500.0, "confidence": 0.89 }
+        }
+      },
+      "weighbridge_receipt": {
+        "document_type": "weighbridge_receipt",
+        "fields": {
+          "ticket_number": { "value": "WB-771", "confidence": 0.95 },
+          "vehicle_number": { "value": "KA-01-AB-1234", "confidence": 0.93 },
+          "gross_weight": { "value": 3500.0, "confidence": 0.91 },
+          "tare_weight": { "value": 1000.0, "confidence": 0.90 },
+          "net_weight": { "value": 2500.0, "confidence": 0.92 }
+        }
+      }
+    }
+  },
+  "mismatch_transaction": {
+    "transaction_id": "TX-1002-MISMATCH",
+    "documents": {
+      "supplier_invoice": {
+        "document_type": "supplier_invoice",
+        "fields": {
+          "invoice_number": { "value": "INV-2026-099", "confidence": 0.95 },
+          "quantity": { "value": 500, "confidence": 0.90 }
+        }
+      },
+      "e_way_bill": {
+        "document_type": "e_way_bill",
+        "fields": {
+          "invoice_number": { "value": "INV-2026-099", "confidence": 0.96 },
+          "vehicle_number": { "value": "MH-12-CD-5678", "confidence": 0.94 }
+        }
+      },
+      "grn": {
+        "document_type": "grn",
+        "fields": {
+          "vehicle_number": { "value": "MH-12-CD-5678", "confidence": 0.92 },
+          "received_quantity": { "value": 460, "confidence": 0.88 },
+          "net_weight": { "value": 2300.0, "confidence": 0.85 }
+        }
+      },
+      "weighbridge_receipt": {
+        "document_type": "weighbridge_receipt",
+        "fields": {
+          "vehicle_number": { "value": "MH-12-CD-5678", "confidence": 0.91 },
+          "net_weight": { "value": 2500.0, "confidence": 0.89 }
+        }
+      }
+    }
+  },
+  "low_confidence_transaction": {
+    "transaction_id": "TX-1003-LOW-CONF",
+    "documents": {
+      "supplier_invoice": {
+        "document_type": "supplier_invoice",
+        "fields": {
+          "invoice_number": { "value": "INV-2026-0451", "confidence": 0.97 },
+          "quantity": { "value": 500, "confidence": 0.62 }
+        }
+      },
+      "e_way_bill": {
+        "document_type": "e_way_bill",
+        "fields": {
+          "invoice_number": { "value": "INV-2026-0451", "confidence": 0.95 },
+          "vehicle_number": { "value": "KA-01-AB-1234", "confidence": 0.91 }
+        }
+      },
+      "grn": {
+        "document_type": "grn",
+        "fields": {
+          "vehicle_number": { "value": "KA-01-AB-1234", "confidence": 0.92 },
+          "received_quantity": { "value": 500, "confidence": 0.90 }
+        }
+      }
+    }
+  },
+  "missing_weight_counterpart_transaction": {
+    "transaction_id": "TX-1004-NO-WEIGHT-COUNTERPART",
+    "documents": {
+      "supplier_invoice": {
+        "document_type": "supplier_invoice",
+        "fields": {
+          "invoice_number": { "value": "INV-2026-888", "confidence": 0.95 },
+          "quantity": { "value": 100, "confidence": 0.95 }
+        }
+      },
+      "e_way_bill": {
+        "document_type": "e_way_bill",
+        "fields": {
+          "invoice_number": { "value": "INV-2026-888", "confidence": 0.95 },
+          "vehicle_number": { "value": "DL-01-XY-9999", "confidence": 0.95 }
+        }
+      },
+      "grn": {
+        "document_type": "grn",
+        "fields": {
+          "vehicle_number": { "value": "DL-01-XY-9999", "confidence": 0.95 },
+          "received_quantity": { "value": 100, "confidence": 0.95 }
+        }
+      },
+      "weighbridge_receipt": {
+        "document_type": "weighbridge_receipt",
+        "fields": {
+          "net_weight": { "value": 1200.0, "confidence": 0.95 }
+        }
+      }
+    }
+  }
+}

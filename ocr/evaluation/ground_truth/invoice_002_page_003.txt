@@ -1,0 +1,40 @@
+TAX INVOICE ORIGINAL FOR RECIPIENT
+
+Balaji Dry Fruits 301, Janta Fruits Market, Jaipur, Rajasthan, 302001
+Phone: 9981278197 Email: balajifruits@gmail.com GSTIN: 1234ABCD12X1 PAN
+Number: ABCD12X1
+
+Invoice No: S10 Due Date: 13 Apr 2026 Invoice Date: 29 Mar 2026
+
+BILL TO Shyam Fruits 105, Janta Fruits Market, City Market, Jaipur Pin:
+302001 PAN Number: 12345AX12 GSTIN: XYZ12345XA12 Place of Supply:
+Rajasthan
+
+SHIP TO Shyam Fruits 101, Janta Fruits Market, City Market, Jaipur,
+Rajasthan Pin: 302002
+
+Items HSN Quantity Rate Tax / Unit Amount
+
+Almond 8135010 1.0 KG 904.76 45.24 (5%) 950.00
+
+Cashew 8135010 1.0 Piece 857.14 42.86 (5%) 900.00
+
+Raisin 8135010 1.0 KG 428.57 21.43 (5%) 450.00
+
+Sub Total ₹ 109.53 ₹ 2300.00
+
+Bank Details Account Holder: Balaji Fruits Wholesalers Account number:
+1234567890 Bank: State Bank Of India Branch: Jaipur IFSC code:
+SBIN000123 UPI ID: 9981278197@hdfcbank
+
+UPI QR Scan To Pay
+
+Taxable Amount ₹ 2190.47 CGST @ 2.50% ₹ 54.77 SGST @ 2.50% ₹ 54.77 Total
+Amount ₹ 2300.00 Received Amount ₹ 0.00 Balance ₹ 2300.00 Previous
+Balance ₹ 2239.00 Current Balance ₹ 4539.00
+
+Total Amount in Words INR Two Thousand Three Hundred Only
+
+Authorised Signature For Balaji Dry Fruits
+
+Thank You For Your Business !
