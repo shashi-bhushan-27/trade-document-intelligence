@@ -11,6 +11,7 @@ import StatsBar from "./components/StatsBar";
 import TransactionSelector from "./components/TransactionSelector";
 import DocumentsPanel from "./components/DocumentsPanel";
 import ExtractedFields from "./components/ExtractedFields";
+import DocumentPreview from "./components/DocumentPreview";
 import ReviewerCorrection from "./components/ReviewerCorrection";
 import ValidationPanel from "./components/ValidationPanel";
 import ReviewQueue from "./components/ReviewQueue";
@@ -89,6 +90,67 @@ function formatFieldValue(
   return String(
     field.value
   );
+}
+
+
+/* =========================================================
+   EXPECTED DOCUMENT TYPES
+
+   DocumentsPanel renders one card per entry already in
+   transaction.documents. The real backend only returns
+   documents that have actually been uploaded, so without
+   this there is never a card to click for a type that has
+   not been uploaded yet, leaving no way to pick it. This
+   fills in "Not uploaded" placeholders for the expected
+   types so every type always has a clickable card.
+========================================================= */
+
+const EXPECTED_DOCUMENT_TYPES = [
+  "invoice",
+  "eway_bill",
+  "grn",
+];
+
+function withPlaceholderDocuments(
+  transaction
+) {
+  if (!transaction) {
+    return transaction;
+  }
+
+  const documents =
+    transaction.documents ||
+    [];
+
+  const existingTypes =
+    new Set(
+      documents.map(
+        (document) =>
+          document.type ||
+          document.document_type
+      )
+    );
+
+  const placeholders =
+    EXPECTED_DOCUMENT_TYPES.filter(
+      (type) =>
+        !existingTypes.has(
+          type
+        )
+    ).map((type) => ({
+      document_id: null,
+      type,
+      status: "Not uploaded",
+    }));
+
+  return {
+    ...transaction,
+
+    documents: [
+      ...documents,
+      ...placeholders,
+    ],
+  };
 }
 
 
@@ -214,13 +276,24 @@ function normalizeDocument(
    SESSION KPI CALCULATIONS
 ========================================================= */
 
-function calculateSessionStats(
-  sessionDocuments,
-  sessionValidations
+function calculateTransactionStats(
+  transaction,
+  validations
 ) {
+  /*
+    Real, uploaded documents only - the transaction's
+    documents list also carries "Not uploaded"
+    placeholder cards (see withPlaceholderDocuments)
+    so every expected type has a clickable card.
+  */
+
   const documents =
-    Object.values(
-      sessionDocuments
+    (
+      transaction?.documents ||
+      []
+    ).filter(
+      (document) =>
+        document.document_id
     );
 
 
@@ -230,14 +303,10 @@ function calculateSessionStats(
   documents.forEach(
     (document) => {
 
-      if (
-        !document?.fields
-      ) {
-        return;
-      }
-
-
-      document.fields.forEach(
+      Object.values(
+        document.fields ||
+          {}
+      ).forEach(
         (field) => {
           allFields.push(
             field
@@ -293,7 +362,10 @@ function calculateSessionStats(
 
 
   const mismatchesCaught =
-    sessionValidations.filter(
+    (
+      validations ||
+      []
+    ).filter(
       (validation) =>
         String(
           validation.status ||
@@ -371,28 +443,12 @@ function App() {
 
 
   /* =======================================================
-     DOCUMENTS PROCESSED THIS SESSION
-  ======================================================= */
-
-  const [
-    sessionDocuments,
-    setSessionDocuments,
-  ] = useState({});
-
-
-  /* =======================================================
      VALIDATION
   ======================================================= */
 
   const [
     validations,
     setValidations,
-  ] = useState([]);
-
-
-  const [
-    sessionValidations,
-    setSessionValidations,
   ] = useState([]);
 
 
@@ -485,7 +541,8 @@ function App() {
 
   async function loadTransaction(
     transactionId,
-    fallback = null
+    fallback = null,
+    preserveSelectedDocument = false
   ) {
     try {
 
@@ -496,8 +553,10 @@ function App() {
 
 
       const current =
-        transaction ||
-        fallback;
+        withPlaceholderDocuments(
+          transaction ||
+            fallback
+        );
 
 
       if (!current) {
@@ -551,7 +610,21 @@ function App() {
 
       /* -----------------------------------------
          DOCUMENT
+
+         Skipped when the caller already knows
+         which document should stay on screen (for
+         example, right after uploading one) - this
+         picks a default (the invoice, or the first
+         document) which would otherwise override
+         that choice.
       ----------------------------------------- */
+
+      if (
+        preserveSelectedDocument
+      ) {
+        return;
+      }
+
 
       const invoiceDocument =
         current.documents?.find(
@@ -583,8 +656,7 @@ function App() {
 
         await loadDocument(
           documentToLoad
-            .document_id,
-          false
+            .document_id
         );
 
       } else {
@@ -622,8 +694,7 @@ function App() {
   ========================================================= */
 
   async function loadDocument(
-    documentId,
-    countForSession = false
+    documentId
   ) {
     try {
 
@@ -642,22 +713,6 @@ function App() {
       setSelectedDocument(
         normalized
       );
-
-
-      if (
-        normalized &&
-        countForSession
-      ) {
-
-        setSessionDocuments(
-          (current) => ({
-            ...current,
-
-            [documentId]:
-              normalized,
-          })
-        );
-      }
 
     } catch (error) {
 
@@ -703,6 +758,85 @@ function App() {
 
 
   /* =========================================================
+     NEW TRANSACTION
+
+     Starts a fresh transaction locally, with placeholder
+     document cards for each expected type. The backend
+     creates the transaction lazily on the first upload to
+     it, so nothing is sent to the server here.
+  ========================================================= */
+
+  function handleNewTransaction() {
+
+    const transactionId =
+      window.prompt(
+        "Enter a new transaction ID (e.g. TXN-1002):"
+      );
+
+    if (!transactionId) {
+      return;
+    }
+
+    const alreadyExists =
+      dashboard?.transactions?.some(
+        (transaction) =>
+          transaction.id ===
+          transactionId
+      );
+
+    if (alreadyExists) {
+      handleTransactionChange(
+        transactionId
+      );
+      return;
+    }
+
+    const freshTransaction =
+      withPlaceholderDocuments({
+        id: transactionId,
+        label: `Transaction ${transactionId}`,
+        mismatchCount: 0,
+        status: "processing",
+        documents: [],
+      });
+
+    setSelectedId(
+      transactionId
+    );
+
+    setSelectedTransaction(
+      freshTransaction
+    );
+
+    setSelectedDocument(
+      null
+    );
+
+    setValidations(
+      []
+    );
+
+    setDashboard(
+      (current) => {
+
+        if (!current) {
+          return current;
+        }
+
+        return {
+          ...current,
+
+          transactions: [
+            ...current.transactions,
+            freshTransaction,
+          ],
+        };
+      }
+    );
+  }
+
+
+  /* =========================================================
      FIELD CHANGE
   ========================================================= */
 
@@ -735,29 +869,6 @@ function App() {
                     : field
               ),
           };
-
-
-        /*
-          If this document belongs to
-          current session, update KPI source.
-        */
-
-        if (
-          current.document_id &&
-          sessionDocuments[
-            current.document_id
-          ]
-        ) {
-
-          setSessionDocuments(
-            (documents) => ({
-              ...documents,
-
-              [current.document_id]:
-                updated,
-            })
-          );
-        }
 
 
         return updated;
@@ -798,14 +909,16 @@ function App() {
     );
 
 
+    const transactionId =
+      selectedTransaction?.id ||
+      selectedDocument
+        ?.transaction_id;
+
     try {
 
       await saveCorrection({
 
-        transactionId:
-          selectedTransaction?.id ||
-          selectedDocument
-            ?.transaction_id,
+        transactionId,
 
         documentId:
           selectedDocument
@@ -829,54 +942,69 @@ function App() {
             return current;
           }
 
+          return {
+            ...current,
 
-          const updatedDocument =
-            {
-              ...current,
+            fields:
+              current.fields.map(
+                (field) =>
+                  field.key ===
+                  reviewField.key
+                    ? {
+                        ...field,
 
-              fields:
-                current.fields.map(
-                  (field) =>
-                    field.key ===
-                    reviewField.key
-                      ? {
-                          ...field,
+                        confidence:
+                          1,
 
-                          confidence:
-                            1,
+                        status:
+                          "Accepted",
 
-                          status:
-                            "Accepted",
-
-                          originalValue:
-                            field.value,
-                        }
-                      : field
-                ),
-            };
-
-
-          if (
-            current.document_id &&
-            sessionDocuments[
-              current.document_id
-            ]
-          ) {
-
-            setSessionDocuments(
-              (documents) => ({
-                ...documents,
-
-                [current.document_id]:
-                  updatedDocument,
-              })
-            );
-          }
-
-
-          return updatedDocument;
+                        originalValue:
+                          field.value,
+                      }
+                    : field
+              ),
+          };
         }
       );
+
+
+      /*
+        Refresh the transaction and its validations
+        so the KPI stats reflect the saved correction.
+        This intentionally does not touch
+        selectedDocument (unlike loadTransaction),
+        so the view stays on the document just
+        corrected instead of jumping elsewhere.
+      */
+
+      if (transactionId) {
+
+        const refreshedTransaction =
+          await getTransaction(
+            transactionId
+          );
+
+        if (refreshedTransaction) {
+
+          setSelectedTransaction(
+            refreshedTransaction
+          );
+        }
+
+        const refreshedValidation =
+          await getTransactionValidation(
+            transactionId
+          );
+
+        setValidations(
+          Array.isArray(
+            refreshedValidation
+          )
+            ? refreshedValidation
+            : []
+        );
+      }
 
     } catch (error) {
 
@@ -897,6 +1025,53 @@ function App() {
         false
       );
     }
+  }
+
+
+  /* =========================================================
+     DOCUMENT TYPE PROMPT
+
+     The header's generic Upload button has no document-type
+     picker in the UI, so ask which type is being uploaded.
+     Per-document re-upload (clicking an existing document
+     card) already passes its own type and does not need this.
+  ========================================================= */
+
+  function promptDocumentType() {
+
+    const input = window.prompt(
+      "What type of document is this?\nEnter one of: invoice, eway_bill, grn",
+      "invoice"
+    );
+
+    if (!input) {
+      return null;
+    }
+
+    const normalized = input
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, "_");
+
+    if (
+      [
+        "invoice",
+        "eway_bill",
+        "grn",
+      ].includes(normalized)
+    ) {
+      return normalized;
+    }
+
+    if (normalized.includes("eway")) {
+      return "eway_bill";
+    }
+
+    window.alert(
+      `Unrecognized document type "${input}". Enter invoice, eway_bill, or grn.`
+    );
+
+    return null;
   }
 
 
@@ -964,6 +1139,30 @@ function App() {
     }
 
 
+    let transactionId =
+      selectedTransaction?.id ||
+      selectedId;
+
+    if (!transactionId) {
+
+      transactionId = window.prompt(
+        "Enter a transaction ID for this document (e.g. TXN-1001):"
+      );
+
+      if (!transactionId) {
+        return;
+      }
+
+      setSelectedId(
+        transactionId
+      );
+    }
+
+
+    const documentId =
+      `DOC-${Date.now()}`;
+
+
     setUploading(
       true
     );
@@ -979,10 +1178,11 @@ function App() {
         await uploadDocument(
           file,
 
-          selectedTransaction?.id ||
-            selectedId,
+          transactionId,
 
-          documentType
+          documentType,
+
+          documentId
         );
 
 
@@ -992,11 +1192,7 @@ function App() {
       );
 
 
-      const documentId =
-        uploadResult?.document_id;
-
-
-      if (!documentId) {
+      if (!uploadResult?.document_id) {
         throw new Error(
           "Backend did not return document_id."
         );
@@ -1017,19 +1213,13 @@ function App() {
       ========================================= */
 
       await loadDocument(
-        documentId,
-        true
+        documentId
       );
 
 
       /* =========================================
          4. UPDATE CURRENT TRANSACTION
       ========================================= */
-
-      const transactionId =
-        selectedTransaction?.id ||
-        selectedId;
-
 
       setDashboard(
         (current) => {
@@ -1116,96 +1306,24 @@ function App() {
 
 
       /* =========================================
-         5. GET /transactions/{id}/validation
+         5. UPDATE SELECTED TRANSACTION
+
+         loadTransaction() below also refreshes
+         validations from the backend, so there is
+         no separate validation fetch here.
+
+         Re-fetches the transaction from the
+         backend so its document list (and the
+         transaction picker) reflect the document
+         just uploaded, including on the very
+         first upload when no transaction was
+         loaded yet.
       ========================================= */
 
-      const validation =
-        await getTransactionValidation(
-          transactionId
-        );
-
-
-      const normalizedValidation =
-        Array.isArray(
-          validation
-        )
-          ? validation
-          : [];
-
-
-      setValidations(
-        normalizedValidation
-      );
-
-
-      setSessionValidations(
-        normalizedValidation
-      );
-
-
-      /* =========================================
-         6. UPDATE SELECTED TRANSACTION
-      ========================================= */
-
-      setSelectedTransaction(
-        (current) => {
-
-          if (!current) {
-            return current;
-          }
-
-
-          const documents =
-            current.documents ||
-            [];
-
-
-          const exists =
-            documents.some(
-              (document) =>
-                document.document_id ===
-                documentId
-            );
-
-
-          if (
-            exists
-          ) {
-            return current;
-          }
-
-
-          return {
-            ...current,
-
-            documents: [
-              ...documents,
-
-              {
-                document_id:
-                  documentId,
-
-                type:
-                  documentType,
-
-                name:
-                  formatFieldLabel(
-                    documentType
-                  ),
-
-                status:
-                  "Uploaded",
-
-                fileName:
-                  file.name,
-
-                fileType:
-                  file.type ||
-                  "unknown",
-              },
-            ],
-          };
-        }
+      await loadTransaction(
+        transactionId,
+        null,
+        true
       );
 
 
@@ -1236,13 +1354,13 @@ function App() {
 
 
   /* =========================================================
-     SESSION KPI
+     TRANSACTION KPI
   ========================================================= */
 
-  const sessionStats =
-    calculateSessionStats(
-      sessionDocuments,
-      sessionValidations
+  const transactionStats =
+    calculateTransactionStats(
+      selectedTransaction,
+      validations
     );
 
 
@@ -1296,11 +1414,18 @@ function App() {
           setActiveTab
         }
 
-        onUpload={() =>
+        onUpload={() => {
+          const type =
+            promptDocumentType();
+
+          if (!type) {
+            return;
+          }
+
           openFilePicker(
-            "invoice"
-          )
-        }
+            type
+          );
+        }}
 
         uploading={
           uploading
@@ -1322,7 +1447,7 @@ function App() {
 
             <StatsBar
               stats={
-                sessionStats
+                transactionStats
               }
             />
 
@@ -1345,27 +1470,41 @@ function App() {
               </div>
 
 
-              <TransactionSelector
+              <div className="transaction-controls">
 
-                transactions={
-                  dashboard.transactions
-                }
+                <TransactionSelector
 
-                selectedId={
-                  selectedId
-                }
+                  transactions={
+                    dashboard.transactions
+                  }
 
-                setSelectedId={
-                  handleTransactionChange
-                }
+                  selectedId={
+                    selectedId
+                  }
 
-                mismatchCount={
-                  selectedTransaction
-                    ?.mismatchCount ||
-                  0
-                }
+                  setSelectedId={
+                    handleTransactionChange
+                  }
 
-              />
+                  mismatchCount={
+                    selectedTransaction
+                      ?.mismatchCount ||
+                    0
+                  }
+
+                />
+
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={
+                    handleNewTransaction
+                  }
+                >
+                  + New transaction
+                </button>
+
+              </div>
 
             </section>
 
@@ -1387,19 +1526,31 @@ function App() {
             />
 
 
-            {/* EXTRACTED FIELDS */}
+            {/* EXTRACTED FIELDS + ORIGINAL DOCUMENT */}
 
-            <ExtractedFields
+            <div className="review-columns">
 
-              fields={
-                extractedFields
-              }
+              <ExtractedFields
 
-              onFieldChange={
-                updateField
-              }
+                fields={
+                  extractedFields
+                }
 
-            />
+                onFieldChange={
+                  updateField
+                }
+
+              />
+
+              <DocumentPreview
+
+                document={
+                  selectedDocument
+                }
+
+              />
+
+            </div>
 
 
             {/* REVIEWER */}

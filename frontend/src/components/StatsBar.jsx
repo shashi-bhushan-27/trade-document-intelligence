@@ -17,7 +17,7 @@ export default function StatsBar({
         </div>
 
         <div className="kpi-foot">
-          Current session
+          This transaction
         </div>
 
       </div>
@@ -55,7 +55,7 @@ export default function StatsBar({
         </div>
 
         <div className="kpi-foot">
-          Current session validations
+          This transaction's validations
         </div>
 
       </div>

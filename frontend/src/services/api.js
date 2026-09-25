@@ -422,6 +422,10 @@ function normalizeTransactionResponse(
               document.source?.file_type ||
               document.file_type ||
               null,
+
+            fields:
+              document.fields ||
+              {},
           })
         )
       : [];
@@ -517,12 +521,16 @@ export async function getDashboard() {
 
 
   /*
-    There is currently no dashboard endpoint
-    in the specified backend contract.
-
-    Keep zero-based frontend session stats
-    until a dashboard/stats endpoint exists.
+    There is still no dashboard/stats endpoint, so KPI stats
+    stay session-based (see calculateSessionStats). Transactions
+    now come from GET /transactions so past transactions are
+    browsable instead of only whichever one is currently loaded.
   */
+
+  const transactionList =
+    await request(
+      "/transactions"
+    );
 
   return {
     stats: {
@@ -532,7 +540,16 @@ export async function getDashboard() {
       avgConfidence: 0,
     },
 
-    transactions: [],
+    transactions: (
+      Array.isArray(transactionList)
+        ? transactionList
+        : []
+    ).map(
+      (transaction) =>
+        normalizeTransactionResponse(
+          transaction
+        )
+    ),
   };
 }
 
@@ -544,12 +561,14 @@ export async function getDashboard() {
 export async function uploadDocument(
   file,
   transactionId,
-  documentType
+  documentType,
+  providedDocumentId
 ) {
   if (USE_MOCK_API) {
     await delay(700);
 
     const documentId =
+      providedDocumentId ||
       `DOC-MOCK-${String(
         mockDocumentCounter++
       ).padStart(3, "0")}`;
@@ -591,6 +610,12 @@ export async function uploadDocument(
 
 
   formData.append(
+    "document_id",
+    providedDocumentId
+  );
+
+
+  formData.append(
     "transaction_id",
     transactionId
   );
@@ -616,6 +641,12 @@ export async function uploadDocument(
 
 /* =========================================================
    2. POST /documents/process
+
+   The real backend runs OCR and field extraction
+   synchronously inside /documents/upload, so there is
+   no separate process step to call. This stays a no-op
+   so the upload flow (which always calls it) keeps working
+   unchanged in both mock and real mode.
 ========================================================= */
 
 export async function processDocument(
@@ -637,18 +668,13 @@ export async function processDocument(
   }
 
 
-  return request(
-    "/documents/process",
-    {
-      method: "POST",
+  return {
+    document_id:
+      documentId,
 
-      body:
-        JSON.stringify({
-          document_id:
-            documentId,
-        }),
-    }
-  );
+    status:
+      "processed",
+  };
 }
 
 
@@ -1055,6 +1081,69 @@ export async function getTransaction(
    5. GET /transactions/{transaction_id}/validation
 ========================================================= */
 
+const BACKEND_CHECK_TYPE_MAP = {
+  invoice_eway_bill_invoice_number:
+    "invoice_vs_eway_invoice_number",
+
+  eway_bill_grn_vehicle_number:
+    "eway_vs_grn_vehicle_number",
+
+  invoice_grn_quantity:
+    "invoice_vs_grn_quantity",
+};
+
+/*
+  The backend's /transactions/{id}/validate returns
+  {check_type, field_1, value_1, field_2, value_2, result,
+  difference, message} per check. Map that onto the
+  {check, status, invoice_value, eway_value, grn_value,
+  difference, message} shape normalizeValidationResponse
+  expects.
+*/
+
+function adaptBackendValidationResult(
+  item
+) {
+  const check =
+    BACKEND_CHECK_TYPE_MAP[
+      item.check_type
+    ] || item.check_type;
+
+  let invoiceValue = null;
+  let ewayValue = null;
+  let grnValue = null;
+
+  if (
+    check ===
+    "invoice_vs_eway_invoice_number"
+  ) {
+    invoiceValue = item.value_1;
+    ewayValue = item.value_2;
+  } else if (
+    check ===
+    "eway_vs_grn_vehicle_number"
+  ) {
+    ewayValue = item.value_1;
+    grnValue = item.value_2;
+  } else if (
+    check ===
+    "invoice_vs_grn_quantity"
+  ) {
+    invoiceValue = item.value_1;
+    grnValue = item.value_2;
+  }
+
+  return {
+    check,
+    status: item.result,
+    invoice_value: invoiceValue,
+    eway_value: ewayValue,
+    grn_value: grnValue,
+    difference: item.difference,
+    message: item.message,
+  };
+}
+
 export async function getTransactionValidation(
   transactionId
 ) {
@@ -1084,12 +1173,19 @@ export async function getTransactionValidation(
 
   const response =
     await request(
-      `/transactions/${transactionId}/validation`
+      `/transactions/${transactionId}/validate`,
+      {
+        method: "POST",
+      }
     );
 
 
   return normalizeValidationResponse(
-    response
+    Array.isArray(response)
+      ? response.map(
+          adaptBackendValidationResult
+        )
+      : response
   );
 }
 
@@ -1134,6 +1230,24 @@ export async function saveCorrection(
         ),
     }
   );
+}
+
+
+/* =========================================================
+   DOCUMENT FILE PREVIEW URL
+========================================================= */
+
+export function getDocumentFileUrl(
+  documentId
+) {
+  if (
+    USE_MOCK_API ||
+    !documentId
+  ) {
+    return null;
+  }
+
+  return `${API_BASE_URL}/documents/${documentId}/file`;
 }
 
 
