@@ -1,3 +1,5 @@
+import os
+
 import pytesseract
 
 from PIL import Image
@@ -7,8 +9,11 @@ from pypdf import PdfReader
 import fitz
 
 
-# Windows Tesseract installation
-pytesseract.pytesseract.tesseract_cmd = (
+# Tesseract installation path. Defaults to the standard
+# Windows install location; override with the TESSERACT_CMD
+# env var when Tesseract is installed elsewhere.
+pytesseract.pytesseract.tesseract_cmd = os.getenv(
+    "TESSERACT_CMD",
     r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 )
 

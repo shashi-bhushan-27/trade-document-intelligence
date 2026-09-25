@@ -34,6 +34,14 @@ def get_transaction(db: Session, transaction_id: str):
     )
 
 
+def get_all_transactions(db: Session):
+    return (
+        db.query(models.Transaction)
+        .order_by(models.Transaction.created_at.desc())
+        .all()
+    )
+
+
 # --------------------------------------------------
 # DOCUMENTS
 # --------------------------------------------------
@@ -78,6 +86,34 @@ def get_document(db: Session, document_id: str):
         )
         .first()
     )
+
+
+def delete_documents_by_transaction_and_type(
+    db: Session,
+    transaction_db_id: int,
+    document_type: str
+):
+    """
+    Remove any existing document(s) of this type already stored
+    for the transaction, so re-uploading a type replaces the
+    previous one instead of accumulating duplicates. Cascades to
+    that document's fields and corrections.
+    """
+
+    existing_documents = (
+        db.query(models.Document)
+        .filter(
+            models.Document.transaction_id == transaction_db_id,
+            models.Document.document_type == document_type
+        )
+        .all()
+    )
+
+    for document in existing_documents:
+        db.delete(document)
+
+    if existing_documents:
+        db.commit()
 
 
 # --------------------------------------------------
@@ -171,6 +207,23 @@ def create_validation_result(
     db.refresh(validation)
 
     return validation
+
+
+def delete_validation_results(
+    db: Session,
+    transaction_id: int
+):
+    """
+    Remove previously stored validation results for a
+    transaction before recomputing them, so re-validating
+    does not accumulate duplicate rows.
+    """
+
+    db.query(models.ValidationResult).filter(
+        models.ValidationResult.transaction_id == transaction_id
+    ).delete()
+
+    db.commit()
 
 
 # --------------------------------------------------

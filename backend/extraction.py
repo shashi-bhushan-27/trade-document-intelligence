@@ -145,18 +145,23 @@ def extract_eway_bill_fields(ocr_text: str):
     fields = {}
 
     # E-Way Bill Number
+    #
+    # Real e-way bill numbers are commonly printed in
+    # space-separated groups (e.g. "6615 2278 3444"),
+    # so allow spaces within the digit run and strip
+    # them from the captured value.
     match = re.search(
         r"(?:E[-\s]?Way\s+Bill|EWB)"
         r"\s*(?:No\.?|Number)?"
         r"\s*[:\-]?\s*"
-        r"(\d{8,20})",
+        r"(\d[\d\s]{6,24}\d)",
         ocr_text,
         re.IGNORECASE
     )
 
     if match:
         fields["eway_bill_number"] = {
-            "value": clean_text(match.group(1)),
+            "value": re.sub(r"\s+", "", match.group(1)),
             "confidence": 0.90
         }
 
@@ -264,16 +269,18 @@ def extract_grn_fields(ocr_text: str):
     # "Quantity" and the actual number.
 
     match = re.search(
-    r"Quantity.*?"
-    r"(\d+(?:\.\d+)?)\s*"
-    r"(kg|g|ton|tons|pcs|units?)\b",
-    ocr_text,
-    re.IGNORECASE
-)
+        r"Quantity.*?"
+        r"(\d+(?:\.\d+)?)\s*"
+        r"(kg|g|ton|tons|pcs|units?)\b",
+        ocr_text,
+        re.IGNORECASE
+    )
 
-if match:
-    fields["quantity"] = {
-        "value": match.group(1),
-        "confidence": 0.90,
-        "unit": match.group(2).lower()
-    }
+    if match:
+        fields["quantity"] = {
+            "value": match.group(1),
+            "confidence": 0.90,
+            "unit": match.group(2).lower()
+        }
+
+    return fields

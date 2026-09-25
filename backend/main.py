@@ -7,6 +7,9 @@ from fastapi import (
     Form
 )
 
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+
 from sqlalchemy.orm import Session
 
 import shutil
@@ -16,7 +19,8 @@ from backend.database import get_db
 from backend import crud
 from backend import validation
 from backend import ocr
-from backend import extraction
+
+from extraction.extractor import extract_document
 
 from backend.schemas import (
     DocumentCreate,
@@ -38,6 +42,19 @@ app = FastAPI(
     title="Trade Document Intelligence API",
     description="Backend API for OCR and trade document processing",
     version="1.0.0"
+)
+
+# Allow the Vite dev server to call this API from a
+# different origin during local development.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"]
 )
 
 
@@ -111,6 +128,19 @@ def create_document(
         transaction_db_id
     )
 
+    if document_data.fields:
+
+        crud.create_document_fields(
+            db,
+            document,
+            {
+                field_name: field_data.model_dump()
+                for field_name, field_data in document_data.fields.items()
+            }
+        )
+
+        db.refresh(document)
+
     return {
         "document_id": document.document_id,
         "transaction_id": document_data.transaction_id,
@@ -137,6 +167,35 @@ def create_document(
             for field in document.fields
         },
         "status": document.status
+    }
+
+
+# --------------------------------------------------
+# FIELD EXTRACTION ADAPTER
+#
+# extract_document() (extraction/extractor.py) is the shared
+# LLM+rules extractor also used outside the backend. It always
+# returns a full field set per document type, including fields
+# it could not find, each with a confidence score and a reason.
+# We keep every field (not just found ones) so the reviewer
+# dashboard can show what is missing, not just what was found.
+# --------------------------------------------------
+
+def run_field_extraction(
+    raw_ocr_text: str,
+    document_type: str
+) -> dict:
+    result = extract_document(
+        raw_ocr_text,
+        document_type
+    )
+
+    return {
+        name: {
+            "value": field.value,
+            "confidence": field.confidence
+        }
+        for name, field in result.fields.items()
     }
 
 
@@ -206,7 +265,12 @@ def upload_document(
         exist_ok=True
     )
 
-    file_path = upload_directory / file.filename
+    # Prefix with document_id so two uploads that happen to share
+    # an original filename don't overwrite each other on disk.
+    file_path = (
+        upload_directory
+        / f"{document_id}_{file.filename}"
+    )
 
     with open(file_path, "wb") as buffer:
 
@@ -257,6 +321,15 @@ def upload_document(
 
         transaction_db_id = transaction.id
 
+        # Re-uploading a type that already exists for this
+        # transaction replaces it, rather than adding another
+        # document of the same type alongside it.
+        crud.delete_documents_by_transaction_and_type(
+            db,
+            transaction_db_id,
+            document_type
+        )
+
     # --------------------------------------------------
     # DOCUMENT DATA
     # --------------------------------------------------
@@ -297,35 +370,10 @@ def upload_document(
     # FIELD EXTRACTION
     # --------------------------------------------------
 
-    extracted_fields = {}
-
-    if document_type.lower() == "invoice":
-
-        extracted_fields = (
-            extraction.extract_invoice_fields(
-                raw_ocr_text
-            )
-        )
-
-    elif document_type.lower() in [
-        "eway_bill",
-        "e-way_bill",
-        "e-way bill"
-    ]:
-
-        extracted_fields = (
-            extraction.extract_eway_bill_fields(
-                raw_ocr_text
-            )
-        )
-
-    elif document_type.lower() == "grn":
-
-        extracted_fields = (
-            extraction.extract_grn_fields(
-                raw_ocr_text
-            )
-        )
+    extracted_fields = run_field_extraction(
+        raw_ocr_text,
+        document_type
+    )
 
     # --------------------------------------------------
     # SAVE EXTRACTED FIELDS
@@ -394,37 +442,21 @@ def upload_document(
 
 
 # --------------------------------------------------
-# GET DOCUMENT
+# SERIALIZATION HELPERS
 # --------------------------------------------------
 
-@app.get(
-    "/documents/{document_id}",
-    response_model=DocumentResponse
-)
-def get_document(
-    document_id: str,
-    db: Session = Depends(get_db)
-):
-
-    document = crud.get_document(
-        db,
-        document_id
-    )
-
-    if document is None:
-
-        raise HTTPException(
-            status_code=404,
-            detail="Document not found"
-        )
-
+def serialize_document(document, transaction_id: str | None = None):
     return {
         "document_id": document.document_id,
 
         "transaction_id": (
-            document.transaction.transaction_id
-            if document.transaction
-            else None
+            transaction_id
+            if transaction_id is not None
+            else (
+                document.transaction.transaction_id
+                if document.transaction
+                else None
+            )
         ),
 
         "document_type": document.document_type,
@@ -457,6 +489,108 @@ def get_document(
     }
 
 
+def serialize_transaction(transaction):
+    return {
+        "transaction_id": transaction.transaction_id,
+        "status": transaction.status,
+
+        "documents": [
+            serialize_document(
+                document,
+                transaction_id=transaction.transaction_id
+            )
+            for document in transaction.documents
+        ]
+    }
+
+
+# --------------------------------------------------
+# GET DOCUMENT
+# --------------------------------------------------
+
+@app.get(
+    "/documents/{document_id}",
+    response_model=DocumentResponse
+)
+def get_document(
+    document_id: str,
+    db: Session = Depends(get_db)
+):
+
+    document = crud.get_document(
+        db,
+        document_id
+    )
+
+    if document is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    return serialize_document(document)
+
+
+# --------------------------------------------------
+# GET DOCUMENT FILE
+# --------------------------------------------------
+
+@app.get("/documents/{document_id}/file")
+def get_document_file(
+    document_id: str,
+    db: Session = Depends(get_db)
+):
+
+    document = crud.get_document(
+        db,
+        document_id
+    )
+
+    if document is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    if (
+        not document.file_path
+        or not Path(document.file_path).exists()
+    ):
+
+        raise HTTPException(
+            status_code=404,
+            detail="Source file not found"
+        )
+
+    return FileResponse(
+        document.file_path,
+        media_type=document.file_type or None,
+        filename=document.filename
+    )
+
+
+# --------------------------------------------------
+# LIST TRANSACTIONS
+# --------------------------------------------------
+
+@app.get(
+    "/transactions",
+    response_model=list[TransactionResponse]
+)
+def list_transactions(
+    db: Session = Depends(get_db)
+):
+
+    transactions = crud.get_all_transactions(db)
+
+    return [
+        serialize_transaction(transaction)
+        for transaction in transactions
+    ]
+
+
 # --------------------------------------------------
 # GET TRANSACTION
 # --------------------------------------------------
@@ -482,49 +616,7 @@ def get_transaction(
             detail="Transaction not found"
         )
 
-    return {
-        "transaction_id": transaction.transaction_id,
-        "status": transaction.status,
-
-        "documents": [
-
-            {
-                "document_id": document.document_id,
-
-                "transaction_id": transaction.transaction_id,
-
-                "document_type": document.document_type,
-
-                "source": {
-                    "filename": document.filename,
-                    "file_type": document.file_type
-                },
-
-                "ocr": (
-                    {
-                        "raw_text": document.raw_ocr_text,
-                        "ocr_confidence": document.ocr_confidence
-                    }
-                    if document.raw_ocr_text is not None
-                    else None
-                ),
-
-                "fields": {
-                    field.field_name: {
-                        "value": field.field_value,
-                        "confidence": field.confidence,
-                        "unit": field.unit,
-                        "currency": field.currency
-                    }
-                    for field in document.fields
-                },
-
-                "status": document.status
-            }
-
-            for document in transaction.documents
-        ]
-    }
+    return serialize_transaction(transaction)
 
 
 # --------------------------------------------------
