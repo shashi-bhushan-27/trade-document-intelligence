@@ -1,3 +1,5 @@
+import json
+
 from sqlalchemy.orm import Session
 
 from backend import models
@@ -84,6 +86,8 @@ def update_document_after_processing(
     document,
     raw_ocr_text: str,
     ocr_confidence: float,
+    ocr_char_confidences: list,
+    ocr_low_confidence_ratio: float,
     source_engine: str,
     status: str
 ):
@@ -96,6 +100,8 @@ def update_document_after_processing(
 
     document.raw_ocr_text = raw_ocr_text
     document.ocr_confidence = ocr_confidence
+    document.ocr_char_confidences = json.dumps(ocr_char_confidences)
+    document.ocr_low_confidence_ratio = ocr_low_confidence_ratio
     document.source_engine = source_engine
     document.status = status
 
@@ -175,6 +181,9 @@ def create_document_fields(
 
     for field_name, field_data in fields.items():
 
+        ocr = field_data.get("ocr") or {}
+        span = ocr.get("span") or [None, None]
+
         field = models.DocumentField(
             document_id=document.id,
             field_name=field_name,
@@ -185,7 +194,11 @@ def create_document_fields(
             ),
             confidence=field_data.get("confidence"),
             unit=field_data.get("unit"),
-            currency=field_data.get("currency")
+            currency=field_data.get("currency"),
+            ocr_confidence=ocr.get("confidence"),
+            ocr_min_char_confidence=ocr.get("min_char_confidence"),
+            ocr_span_start=span[0],
+            ocr_span_end=span[1]
         )
 
         db.add(field)

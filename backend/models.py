@@ -46,11 +46,21 @@ class Document(Base):
     raw_ocr_text = Column(Text)
     ocr_confidence = Column(Float)
 
-    # Which OCR/extraction path produced this document's fields, e.g.
-    # "ocr_text+gemini" (confident path) or "gemini_vision" (low-confidence /
-    # handwritten fallback). Provenance for the review UI and for a future
+    # JSON list aligned 1:1 with raw_ocr_text: each character's OCR
+    # confidence, null for layout whitespace. Kept with the document so the
+    # review UI can show exactly which characters were doubtful, and as
+    # character-level training signal later.
+    ocr_char_confidences = Column(Text)
+    # Share of the text read from low-confidence lines - the router's
+    # "is this handwritten?" signal (see backend/main.py:ocr_is_unreliable).
+    ocr_low_confidence_ratio = Column(Float)
+
+    # Which path and model produced this document's fields, e.g.
+    # "ocr_text+openai/gpt-oss-20b" (OCR text read by an LLM),
+    # "vision+gemini-3.8-flash" (handwritten / low-confidence fallback) or
+    # "ocr_text_rules_only". Provenance for the review UI and a future
     # training-data export, not used in any extraction logic itself.
-    source_engine = Column(String(50))
+    source_engine = Column(String(100))
 
     status = Column(String(30), default="processing")
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -90,6 +100,14 @@ class DocumentField(Base):
 
     unit = Column(String(30))
     currency = Column(String(10))
+
+    # How well OCR read this value: mean and weakest character confidence
+    # over the span of raw_ocr_text it was read from. Null when the value
+    # isn't in the OCR text (e.g. read from the image by the vision path).
+    ocr_confidence = Column(Float)
+    ocr_min_char_confidence = Column(Float)
+    ocr_span_start = Column(Integer)
+    ocr_span_end = Column(Integer)
 
     document = relationship(
         "Document",

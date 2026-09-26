@@ -9,7 +9,13 @@ from backend import models
 # There is no migration tool in this project; for purely additive, nullable
 # columns this is enough. Anything more involved should move to Alembic.
 ADDITIVE_COLUMNS = [
-    ("documents", "source_engine", "VARCHAR(50)"),
+    ("documents", "source_engine", "VARCHAR(100)"),
+    ("documents", "ocr_char_confidences", "TEXT"),
+    ("documents", "ocr_low_confidence_ratio", "FLOAT"),
+    ("document_fields", "ocr_confidence", "FLOAT"),
+    ("document_fields", "ocr_min_char_confidence", "FLOAT"),
+    ("document_fields", "ocr_span_start", "INTEGER"),
+    ("document_fields", "ocr_span_end", "INTEGER"),
 ]
 
 

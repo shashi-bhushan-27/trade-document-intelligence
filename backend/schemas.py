@@ -3,11 +3,21 @@ from typing import Optional, Dict, Any, List
 from datetime import datetime
 
 
+class FieldOCR(BaseModel):
+    """How well OCR read one field's value (see backend/ocr_confidence.py)."""
+    confidence: float
+    min_char_confidence: float
+    # [start, end) offsets of the value in the document's raw OCR text.
+    span: List[int]
+
+
 class FieldData(BaseModel):
     value: Any
     confidence: float = Field(ge=0, le=1)
     unit: Optional[str] = None
     currency: Optional[str] = None
+    needs_review: Optional[bool] = None
+    ocr: Optional[FieldOCR] = None
 
 
 class DocumentSource(BaseModel):
@@ -17,7 +27,17 @@ class DocumentSource(BaseModel):
 
 class OCRData(BaseModel):
     raw_text: str
+    # Page-level average of line confidences.
     ocr_confidence: float = Field(ge=0, le=1)
+    # Share of the text read from low-confidence lines.
+    low_confidence_text_ratio: Optional[float] = None
+    # Character-weighted average, and share of doubtful characters.
+    char_confidence: Optional[float] = None
+    low_confidence_char_ratio: Optional[float] = None
+    characters_read: Optional[int] = None
+    # Aligned 1:1 with raw_text; null for layout whitespace. Only on the
+    # single-document response.
+    char_confidences: Optional[List[Optional[float]]] = None
 
 
 class DocumentCreate(BaseModel):

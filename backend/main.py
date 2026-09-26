@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from rapidfuzz import fuzz, process
 
+import json
 import logging
 import shutil
 from pathlib import Path
@@ -23,15 +24,19 @@ from backend.database import (
     get_db,
     SessionLocal,
     CONFIDENCE_THRESHOLD,
-    OCR_FALLBACK_CONFIDENCE_THRESHOLD
+    OCR_FALLBACK_CONFIDENCE_THRESHOLD,
+    OCR_LOW_CONFIDENCE_TEXT_RATIO,
+    VISION_FIRST_DOCUMENT_TYPES
 )
 from backend import crud
 from backend import validation
 from backend import ocr
+from backend.ocr_confidence import document_summary, field_ocr
 
 from extraction.extractor import extract_document
 from extraction.gemini import extract_from_image as gemini_extract_from_image
-from extraction.llm import LLMError
+from extraction.llm import LLMError, sanitize_error
+from extraction.ocr_adapter import coerce_document_type
 from extraction.schemas import ExtractionResult, ExtractionStatus
 
 from backend.schemas import (
@@ -202,19 +207,43 @@ def create_document(
 # person would rather than inheriting the OCR engine's mistakes.
 # --------------------------------------------------
 
-def _fields_from_result(result: ExtractionResult) -> dict:
+def _fields_from_result(
+    result: ExtractionResult,
+    ocr_result: ocr.OCRResult
+) -> dict:
     return {
         name: {
             "value": field.value,
-            "confidence": field.confidence
+            "confidence": field.confidence,
+            # How well OCR read this value (None if it isn't in the OCR
+            # text, e.g. read from the image by the vision path).
+            "ocr": field_ocr(
+                ocr_result.text,
+                ocr_result.char_confidences,
+                field.value,
+                field.source_text
+            )
         }
         for name, field in result.fields.items()
     }
 
 
+def ocr_is_unreliable(ocr_result: ocr.OCRResult) -> bool:
+    """
+    Whether the OCR text is too unreliable to extract from, so the
+    original image should go to Gemini instead: either the whole page
+    read poorly, or a large share of the text came from low-confidence
+    lines (handwriting, which a printed letterhead hides in the average).
+    """
+
+    return (
+        ocr_result.confidence < OCR_FALLBACK_CONFIDENCE_THRESHOLD
+        or ocr_result.low_confidence_text_ratio > OCR_LOW_CONFIDENCE_TEXT_RATIO
+    )
+
+
 def route_extraction(
-    raw_ocr_text: str,
-    ocr_confidence: float,
+    ocr_result: ocr.OCRResult,
     document_type: str,
     file_path: str
 ) -> tuple[dict, str]:
@@ -226,10 +255,39 @@ def route_extraction(
     document for provenance (and for a future training-data export).
     """
 
-    text_result = extract_document(raw_ocr_text, document_type)
+    resolved_type = coerce_document_type(document_type)
+    vision_first = (
+        resolved_type is not None
+        and resolved_type.value in VISION_FIRST_DOCUMENT_TYPES
+    )
+    unreliable_ocr = vision_first or ocr_is_unreliable(ocr_result)
+
+    logger.info(
+        "OCR for %s: page confidence %.3f, low-confidence text %.0f%% -> %s",
+        document_type,
+        ocr_result.confidence,
+        ocr_result.low_confidence_text_ratio * 100,
+        (
+            "vision (handwritten form type)" if vision_first
+            else "vision fallback" if unreliable_ocr
+            else "OCR-text extraction"
+        )
+    )
+
+    # Extracting from untrustworthy OCR text would faithfully copy its
+    # misreadings (the grounding check only accepts values present in
+    # that text), so skip straight to the image when the OCR is poor.
+    # Passing the page confidence lets the extractor lower field
+    # confidence when the OCR itself was weak.
+    ocr_payload = {"text": ocr_result.text, "confidence": ocr_result.confidence}
+
+    text_result = None if unreliable_ocr else extract_document(
+        ocr_payload,
+        document_type
+    )
 
     needs_fallback = (
-        (ocr_confidence or 0.0) < OCR_FALLBACK_CONFIDENCE_THRESHOLD
+        text_result is None
         or text_result.extraction_status is ExtractionStatus.FAILED
     )
 
@@ -238,24 +296,32 @@ def route_extraction(
             vision_result = gemini_extract_from_image(file_path, document_type)
 
             if vision_result.extraction_status is not ExtractionStatus.FAILED:
-                return _fields_from_result(vision_result), "gemini_vision"
+                return (
+                    _fields_from_result(vision_result, ocr_result),
+                    f"vision+{vision_result.model or 'gemini'}"
+                )
 
         except LLMError as error:
             logger.warning(
-                "vision fallback unavailable for %s (%s), keeping OCR-text result",
+                "vision fallback unavailable for %s (%s), using OCR-text result",
                 document_type,
-                type(error).__name__
+                sanitize_error(error)
             )
 
-    # rules_only_extraction is added to warnings whenever no LLM client was
-    # available/usable (see extraction/extractor.py), so the label reflects
-    # what actually produced these fields rather than what was attempted.
+    # Vision didn't run or produced nothing - extracting from even poor
+    # OCR text beats returning nothing; the reviewer sees low confidences.
+    if text_result is None:
+        text_result = extract_document(ocr_payload, document_type)
+
+    # text_result.model is only set when a language model actually
+    # contributed fields, so the label reflects what produced them rather
+    # than what was attempted.
     text_engine = (
-        "ocr_text_rules_only"
-        if "rules_only_extraction" in text_result.warnings
-        else "ocr_text+gemini"
+        f"ocr_text+{text_result.model}"
+        if text_result.model
+        else "ocr_text_rules_only"
     )
-    return _fields_from_result(text_result), text_engine
+    return _fields_from_result(text_result, ocr_result), text_engine
 
 
 # --------------------------------------------------
@@ -410,7 +476,6 @@ def upload_document(
         process_document_background,
         document_id,
         str(file_path),
-        file_extension,
         document_type
     )
 
@@ -441,7 +506,6 @@ def upload_document(
 def process_document_background(
     document_id: str,
     file_path: str,
-    file_extension: str,
     document_type: str
 ) -> None:
 
@@ -457,21 +521,10 @@ def process_document_background(
             )
             return
 
-        if file_extension == ".pdf":
-
-            raw_ocr_text, ocr_confidence = (
-                ocr.extract_text_and_confidence_from_pdf(file_path)
-            )
-
-        else:
-
-            raw_ocr_text, ocr_confidence = (
-                ocr.extract_text_and_confidence_from_image(file_path)
-            )
+        ocr_result = ocr.run_ocr(file_path)
 
         extracted_fields, source_engine = route_extraction(
-            raw_ocr_text,
-            ocr_confidence,
+            ocr_result,
             document_type,
             file_path
         )
@@ -479,8 +532,10 @@ def process_document_background(
         crud.update_document_after_processing(
             db,
             document,
-            raw_ocr_text=raw_ocr_text,
-            ocr_confidence=ocr_confidence,
+            raw_ocr_text=ocr_result.text,
+            ocr_confidence=ocr_result.confidence,
+            ocr_char_confidences=ocr_result.char_confidences,
+            ocr_low_confidence_ratio=ocr_result.low_confidence_text_ratio,
             source_engine=source_engine,
             status="processing"
         )
@@ -531,7 +586,41 @@ def process_document_background(
 # SERIALIZATION HELPERS
 # --------------------------------------------------
 
-def serialize_document(document, transaction_id: str | None = None):
+def _serialize_ocr(document, include_char_confidences: bool):
+    if document.raw_ocr_text is None:
+        return None
+
+    char_confidences = json.loads(document.ocr_char_confidences or "[]")
+
+    ocr_data = {
+        "raw_text": document.raw_ocr_text,
+        "ocr_confidence": document.ocr_confidence,
+        "low_confidence_text_ratio": document.ocr_low_confidence_ratio,
+        **document_summary(document.raw_ocr_text, char_confidences),
+    }
+
+    if include_char_confidences:
+        ocr_data["char_confidences"] = char_confidences
+
+    return ocr_data
+
+
+def _serialize_field_ocr(field):
+    if field.ocr_confidence is None:
+        return None
+
+    return {
+        "confidence": field.ocr_confidence,
+        "min_char_confidence": field.ocr_min_char_confidence,
+        "span": [field.ocr_span_start, field.ocr_span_end],
+    }
+
+
+def serialize_document(
+    document,
+    transaction_id: str | None = None,
+    include_char_confidences: bool = False
+):
     return {
         "document_id": document.document_id,
 
@@ -552,21 +641,21 @@ def serialize_document(document, transaction_id: str | None = None):
             "file_type": document.file_type
         },
 
-        "ocr": (
-            {
-                "raw_text": document.raw_ocr_text,
-                "ocr_confidence": document.ocr_confidence
-            }
-            if document.raw_ocr_text is not None
-            else None
-        ),
+        "ocr": _serialize_ocr(document, include_char_confidences),
 
         "fields": {
             field.field_name: {
                 "value": field.field_value,
                 "confidence": field.confidence,
                 "unit": field.unit,
-                "currency": field.currency
+                "currency": field.currency,
+                # Decided here, from the one configured threshold, so the
+                # UI and the document status can't disagree.
+                "needs_review": (
+                    field.confidence is None
+                    or field.confidence < CONFIDENCE_THRESHOLD
+                ),
+                "ocr": _serialize_field_ocr(field)
             }
             for field in document.fields
         },
@@ -616,7 +705,7 @@ def get_document(
             detail="Document not found"
         )
 
-    return serialize_document(document)
+    return serialize_document(document, include_char_confidences=True)
 
 
 # --------------------------------------------------
