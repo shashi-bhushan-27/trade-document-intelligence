@@ -132,10 +132,60 @@ LINE_ITEM_COLUMNS = ("description", "hsn_code", "quantity", "unit", "rate", "amo
 _NULLABLE_STRING = {"type": ["string", "null"]}
 _CONFIDENCE = {"type": "number", "minimum": 0.0, "maximum": 1.0}
 
-DOCUMENT_CONTENT_INSTRUCTIONS = """Also return the whole document, in its own layout:
+PRINTED_FIELDS_INSTRUCTION = """- printed_fields: go through the whole document top to bottom and list every label and value printed on it, in reading order. Cover every part: the issuer's name and address, each party's block (name, address, GSTIN, PAN, state), every box of a details grid, totals, tax lines, bank details. Set "section" to the document's own heading the field sits under (e.g. "Consignee (Ship to)", "1. E-WAY BILL Details"), or null if none. Copy each label and value exactly as printed; for an unlabelled block such as the issuer's name and address at the top, use a short plain label ("Name", "Address"). In a grid of boxes (common on the right-hand side of invoices) each box prints its label at the top and its value, if any, underneath - often a line or two lower, with other boxes' text in between on the same lines. Pair each value with its own box's label (e.g. a box labelled "Dispatched through" with "By Road" under it) and list every box, with a null value when it is empty. Include fields you already returned above. Leave out the document's title, the items table (its column headings and its rows - rows go in line_items) and text that is neither a label nor a value (footers, declarations, signatures)."""
 
-- printed_fields: go through the whole document top to bottom and list every label and value printed on it, in reading order. Cover every part: the issuer's name and address, each party's block (name, address, GSTIN, PAN, state), every box of a details grid, totals, tax lines, bank details. Set "section" to the document's own heading the field sits under (e.g. "Consignee (Ship to)", "1. E-WAY BILL Details"), or null if none. Copy each label and value exactly as printed; for an unlabelled block such as the issuer's name and address at the top, use a short plain label ("Name", "Address"). In a grid of boxes (common on the right-hand side of invoices) each box prints its label at the top and its value, if any, underneath - often a line or two lower, with other boxes' text in between on the same lines. Pair each value with its own box's label (e.g. a box labelled "Dispatched through" with "By Road" under it) and list every box, with a null value when it is empty. Include fields you already returned above. Leave out the document's title, the items table (its column headings and its rows - rows go in line_items) and text that is neither a label nor a value (footers, declarations, signatures).
-- line_items: one entry per row of the goods / items table, in order, values exactly as printed: description, HSN / SAC code, quantity, unit, rate and amount. Use null for a column the row doesn't have. Leave out total and tax rows. Return an empty list if the document has no items table."""
+LINE_ITEMS_INSTRUCTION = """- line_items: one entry per row of the goods / items table, in order, values exactly as printed: description, HSN / SAC code, quantity, unit, rate and amount. Use null for a column the row doesn't have. Leave out total and tax rows. Return an empty list if the document has no items table."""
+
+DOCUMENT_CONTENT_INSTRUCTIONS = (
+    "Also return the whole document, in its own layout:\n\n"
+    + PRINTED_FIELDS_INSTRUCTION
+    + "\n"
+    + LINE_ITEMS_INSTRUCTION
+)
+
+_PRINTED_FIELDS_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["section", "label", "value", "confidence"],
+        "properties": {
+            "section": _NULLABLE_STRING,
+            "label": {"type": "string"},
+            "value": _NULLABLE_STRING,
+            "confidence": _CONFIDENCE,
+        },
+    },
+}
+
+
+def build_printed_fields_schema() -> dict[str, Any]:
+    """Schema for a request that asks only for the printed fields."""
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [PRINTED_FIELDS_KEY],
+        "properties": {PRINTED_FIELDS_KEY: _PRINTED_FIELDS_SCHEMA},
+    }
+
+
+def build_printed_fields_messages(document_type: DocumentType, ocr_text: str) -> list[dict[str, str]]:
+    """Ask for every printed label/value only - the separate, thorough
+    listing done by a second model (see extractor.PrintedFieldsLister)."""
+    text = ocr_text[:MAX_OCR_CHARS]
+    truncated = "\n[text truncated]" if len(ocr_text) > MAX_OCR_CHARS else ""
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"Document type: {_DOCUMENT_LABELS[document_type]}.\n\n"
+                "Return the whole document, in its own layout:\n\n"
+                f"{PRINTED_FIELDS_INSTRUCTION.replace(' Include fields you already returned above.', '')}\n\n"
+                f"OCR text:\n\"\"\"\n{text}{truncated}\n\"\"\""
+            ),
+        },
+    ]
 
 
 def build_response_schema(document_type: DocumentType) -> dict[str, Any]:
@@ -163,20 +213,7 @@ def build_response_schema(document_type: DocumentType) -> dict[str, Any]:
         }
         for name in field_names_for(document_type)
     }
-    properties[PRINTED_FIELDS_KEY] = {
-        "type": "array",
-        "items": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["section", "label", "value", "confidence"],
-            "properties": {
-                "section": _NULLABLE_STRING,
-                "label": {"type": "string"},
-                "value": _NULLABLE_STRING,
-                "confidence": _CONFIDENCE,
-            },
-        },
-    }
+    properties[PRINTED_FIELDS_KEY] = _PRINTED_FIELDS_SCHEMA
     properties[LINE_ITEMS_KEY] = {
         "type": "array",
         "items": {

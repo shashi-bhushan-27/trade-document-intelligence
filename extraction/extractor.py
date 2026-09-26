@@ -34,7 +34,13 @@ from extraction.confidence import (
     score_field,
 )
 from extraction.field_rules import FieldSpec, RuleCandidate, extract_candidates, is_supported_by_text, specs_for
-from extraction.llm import LLMClient, LLMError, build_client_from_env, sanitize_error
+from extraction.llm import (
+    LLMClient,
+    LLMError,
+    build_client_from_env,
+    build_printed_fields_client_from_env,
+    sanitize_error,
+)
 from extraction.ocr_adapter import (
     OCRInputError,
     coerce_document_type,
@@ -79,13 +85,27 @@ class DocumentExtractor:
         llm_client: Provider client to use. When omitted, one is built from the
             environment; if none can be built, extraction runs on rules only.
         use_llm: Set to ``False`` to run deterministic extraction exclusively.
+        printed_fields_client: A second client asked only for the printed
+            fields (see llm.build_printed_fields_client_from_env). Built from
+            the environment when llm_client is also omitted; when it's absent
+            or its answer is unusable, the main call's list is kept.
     """
 
-    def __init__(self, llm_client: LLMClient | None = None, *, use_llm: bool = True) -> None:
+    def __init__(
+        self,
+        llm_client: LLMClient | None = None,
+        *,
+        use_llm: bool = True,
+        printed_fields_client: LLMClient | None = None,
+    ) -> None:
         if llm_client is not None:
             self._llm_client: LLMClient | None = llm_client
+            self._printed_fields_client = printed_fields_client
         else:
             self._llm_client = build_client_from_env() if use_llm else None
+            self._printed_fields_client = printed_fields_client or (
+                build_printed_fields_client_from_env() if use_llm else None
+            )
 
     def extract(
         self, ocr_payload: Any, document_type: DocumentType | str | None = None
@@ -137,6 +157,11 @@ class DocumentExtractor:
             for spec in specs_for(resolved_type)
         }
 
+        llm_model = getattr(self._llm_client, "last_model", None) if payload else None
+        printed_fields = self._listed_printed_fields(resolved_type, ocr, llm_model) or resolve_printed_fields(
+            payload.get(prompts.PRINTED_FIELDS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
+        )
+
         document_model = model_for(resolved_type)(**fields)
         return ExtractionResult.from_document_model(
             document_model,
@@ -144,12 +169,8 @@ class DocumentExtractor:
             document_id=ocr.document_id,
             document_type_confidence=type_confidence,
             warnings=warnings,
-            llm_model=(
-                getattr(self._llm_client, "last_model", None) if payload else None
-            ),
-            printed_fields=resolve_printed_fields(
-                payload.get(prompts.PRINTED_FIELDS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
-            ),
+            llm_model=llm_model,
+            printed_fields=printed_fields,
             line_items=resolve_line_items(
                 payload.get(prompts.LINE_ITEMS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
             ),
@@ -202,6 +223,34 @@ class DocumentExtractor:
             return {}
 
         return payload
+
+    def _listed_printed_fields(
+        self, document_type: DocumentType, ocr: OCRDocument, main_model: str | None
+    ) -> list:
+        """Every printed field, from the separate listing call - or [] to keep
+        the main call's list (no second client, the main answer already came
+        from the same provider, or the listing failed)."""
+        client = self._printed_fields_client
+        if client is None:
+            return []
+        if main_model and main_model.startswith("gemini"):
+            return []  # the main chain fell back to Gemini: same answer again
+        try:
+            answer = client.complete_json(
+                prompts.build_printed_fields_messages(document_type, ocr.text),
+                prompts.build_printed_fields_schema(),
+                "printed_fields",
+            )
+        except Exception as error:
+            logger.warning(
+                "printed-fields listing failed for %s (%s); keeping the main list",
+                ocr.document_id,
+                sanitize_error(error),
+            )
+            return []
+        return resolve_printed_fields(
+            answer.get(prompts.PRINTED_FIELDS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
+        )
 
     def _resolve_field(
         self, spec: FieldSpec, ocr: OCRDocument, guess: ModelGuess | None

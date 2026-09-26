@@ -103,12 +103,16 @@ value editable** regardless of confidence. Approved plan:
 3. **Frontend** — all values editable; Items; "Everything on this document";
    `ItemSuggestionInput`; one Save/Discard; any uploaded document opens for review.
 
+### Printed fields come from a second, Gemini call (user's choice, 2026-09-26)
+On the text path, key fields + line items come from the Groq call; printed fields
+from `DocumentExtractor._listed_printed_fields` → `llm.build_printed_fields_client_from_env`
+(Gemini text, printed-fields-only schema/prompt, same grounding). Kept the Groq list
+if Gemini is missing/fails/returns nothing; skipped when the main chain already
+fell back to Gemini; vision path unchanged (one Gemini call). `PRINTED_FIELDS_PROVIDER=same`
+turns it off. Live on the Tally invoice: 31 and 37 fields, full grid both times;
+text extraction 28–46 s (was ~10–15 s).
+
 ### Possible next steps (not started; ask the user)
-- Printed-field completeness on the text path varies run to run (gpt-oss-120b at
-  low effort: 20–44 fields on the Tally invoice; Gemini text listed all 39 every
-  time). Options: a separate Gemini call just for printed fields (cost/latency),
-  or deterministic grid pairing from the layout text. Key fields and line items
-  are reliable either way.
 - Use line items in cross-document validation (e.g. sum of invoice item quantities
   vs GRN), and cross-check item HSN against the directory (flag unknown codes).
 - GRN schema lacks date / supplier / bill number as key fields (printed fields
@@ -135,7 +139,7 @@ value editable** regardless of confidence. Approved plan:
 
 ```bash
 # tests (fast, offline; LLM calls are stubbed)
-py -3 -m pytest tests/ -q          # 289 passing at last count
+py -3 -m pytest tests/ -q          # 294 passing at last count
 py -3 -m pytest ocr/tests -q        # slow (~4 min, real PaddleOCR); regenerates
                                     # ocr/evaluation/test_documents/pdf_pages/*.png — restore with git checkout
 cd frontend && npx eslint src/ && npm run build   # one pre-existing hooks warning is expected

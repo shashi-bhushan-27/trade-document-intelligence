@@ -109,6 +109,31 @@ def is_enabled(env: Mapping[str, str] | None = None) -> bool:
     return env.get("EXTRACTION_LLM_ENABLED", "true").strip().lower() not in {"0", "false", "no"}
 
 
+def build_printed_fields_client_from_env(env: Mapping[str, str] | None = None) -> LLMClient | None:
+    """The client for the separate printed-fields listing, or ``None``.
+
+    Measured on a real Tally invoice, Gemini listed every printed field on
+    each run while gpt-oss-120b listed 20-44 of them, so by default the
+    listing is asked of Gemini in its own call (key fields and line items
+    stay with the main client). PRINTED_FIELDS_PROVIDER=same keeps the
+    main call's list and makes no extra call.
+    """
+    import os
+
+    from extraction import gemini
+
+    env = os.environ if env is None else env
+    if not is_enabled(env):
+        return None
+    if env.get("PRINTED_FIELDS_PROVIDER", "gemini").strip().lower() != "gemini":
+        return None
+    try:
+        return gemini.GeminiExtractionClient(gemini.GeminiConfig.from_env(env))
+    except LLMError as error:
+        logger.info("printed-fields provider unavailable: %s", error)
+        return None
+
+
 def build_client_from_env(env: Mapping[str, str] | None = None) -> LLMClient | None:
     """Build the text-extraction client, or ``None`` when no provider is usable.
 
