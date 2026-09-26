@@ -16,11 +16,10 @@ from extraction.extractor import (
     WARNING_RULES_ONLY,
     DocumentExtractor,
 )
+from extraction.gemini import GeminiConfig, GeminiExtractionClient
 from extraction.llm import (
     LLMRequestError,
     LLMResponseError,
-    OpenAIConfig,
-    OpenAIExtractionClient,
     build_client_from_env,
     sanitize_error,
 )
@@ -241,48 +240,47 @@ def test_provider_is_not_called_for_unusable_input(stub_client):
 # --- provider client --------------------------------------------------------------
 
 
-class FakeCompletions:
-    def __init__(self, content=None, error=None):
-        self.content = content
+class FakeModels:
+    def __init__(self, text=None, error=None):
+        self.text = text
         self.error = error
         self.kwargs = None
 
-    def create(self, **kwargs):
+    def generate_content(self, **kwargs):
         self.kwargs = kwargs
         if self.error is not None:
             raise self.error
-        message = type("Message", (), {"content": self.content})
-        choice = type("Choice", (), {"message": message})
-        return type("Response", (), {"choices": [choice]})
+        return type("Response", (), {"text": self.text})
 
 
-class FakeOpenAI:
-    def __init__(self, completions):
-        self.chat = type("Chat", (), {"completions": completions})
+class FakeGenAIClient:
+    def __init__(self, models):
+        self.models = models
 
 
 def build_client(content=None, error=None):
-    completions = FakeCompletions(content=content, error=error)
-    config = OpenAIConfig(api_key="test-key", model="test-model")
-    return OpenAIExtractionClient(config=config, client=FakeOpenAI(completions)), completions
+    models = FakeModels(text=content, error=error)
+    config = GeminiConfig(api_key="test-key", model="test-model")
+    return GeminiExtractionClient(config=config, client=FakeGenAIClient(models)), models
 
 
 def test_client_requests_structured_output():
-    client, completions = build_client(content=json.dumps({"invoice_number": {"value": "INV-1"}}))
+    client, models = build_client(content=json.dumps({"invoice_number": {"value": "INV-1"}}))
 
     payload = client.complete_json(
-        [{"role": "user", "content": "hi"}],
+        [{"role": "system", "content": "be careful"}, {"role": "user", "content": "hi"}],
         build_response_schema(DocumentType.INVOICE),
         "invoice_extraction",
     )
 
     assert payload == {"invoice_number": {"value": "INV-1"}}
-    assert completions.kwargs["model"] == "test-model"
-    assert completions.kwargs["temperature"] == 0.0
-    response_format = completions.kwargs["response_format"]
-    assert response_format["type"] == "json_schema"
-    assert response_format["json_schema"]["strict"] is True
-    assert response_format["json_schema"]["name"] == "invoice_extraction"
+    assert models.kwargs["model"] == "test-model"
+    assert models.kwargs["contents"] == "hi"
+    config = models.kwargs["config"]
+    assert config["system_instruction"] == "be careful"
+    assert config["temperature"] == 0.0
+    assert config["response_mime_type"] == "application/json"
+    assert config["response_json_schema"] == build_response_schema(DocumentType.INVOICE)
 
 
 @pytest.mark.parametrize("content", ["", "   ", None])
@@ -317,9 +315,9 @@ def test_errors_do_not_leak_credentials_or_content():
 
 
 def test_config_is_read_from_the_environment():
-    config = OpenAIConfig.from_env(
+    config = GeminiConfig.from_env(
         {
-            "OPENAI_API_KEY": "test-key",
+            "GEMINI_API_KEY": "test-key",
             "EXTRACTION_LLM_MODEL": "custom-model",
             "EXTRACTION_LLM_TIMEOUT": "12.5",
             "EXTRACTION_LLM_MAX_RETRIES": "5",

@@ -42,6 +42,7 @@ _VEHICLE = (
     r"|[0-9]{2}[ \t-]?BH[ \t-]?[0-9?*]{4}[ \t-]?[A-Za-z]{1,2})"
 )
 _EWAY = r"[0-9?*]{2,4}(?:[ \t-]?[0-9?*]{2,4}){1,3}"
+_GSTIN = r"[0-9?*]{2}[A-Za-z?*]{5}[0-9?*]{4}[A-Za-z?*][1-9A-Za-z?*][Zz?*][0-9A-Za-z?*]"
 
 _INLINE_LABEL = re.compile(r"\s+(?=[A-Za-z][A-Za-z /.]{1,24}\s*:)")
 _LOOKS_LIKE_LABEL = re.compile(r"^[A-Za-z][A-Za-z /.]{1,24}\s*:")
@@ -97,6 +98,25 @@ _VEHICLE_LABEL = (
     r"vehicle\s*(?:number|no\.?|reg\.?\s*(?:number|no\.?))?|vehicle\s*regn\.?"
     r"|truck\s*(?:number|no\.?)|lorry\s*(?:number|no\.?)"
 )
+_GSTIN_LABEL = (
+    r"gstin|gst\s*(?:no\.?|number|reg(?:istration)?\s*(?:no\.?|number)?)?"
+)
+_SUPPLIER_PARTY_WORD = r"supplier|seller|vendor|consignor|sold\s*by"
+
+# Same-line compound label, e.g. "Supplier GSTIN: 27ABCDE1234F1Z5".
+_SUPPLIER_GSTIN_COMPOUND = _labelled(
+    rf"(?:{_SUPPLIER_PARTY_WORD})\s*(?:{_GSTIN_LABEL})", _GSTIN
+)
+
+# Stacked layout, e.g. "Supplier: Acme Ltd\nGSTIN: 27ABCDE1234F1Z5" - the party
+# name and its GSTIN sit on consecutive lines, each under its own bare label.
+# Bounding the gap to one line (no blank line in between) keeps this from
+# reaching past the supplier's own block into the buyer's.
+_SUPPLIER_GSTIN_STACKED = re.compile(
+    rf"(?:{_SUPPLIER_PARTY_WORD})\b[^\n]{{0,80}}\n"
+    rf"[ \t]*(?:{_GSTIN_LABEL})\s*[:\-]?\s*({_GSTIN})",
+    re.IGNORECASE,
+)
 
 _INVOICE_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("invoice_number", ValueKind.IDENTIFIER, (_labelled(_INVOICE_NO_LABEL, _IDENT),)),
@@ -119,6 +139,11 @@ _INVOICE_SPECS: tuple[FieldSpec, ...] = (
             ),
             _labelled(r"from", _TEXT),
         ),
+    ),
+    FieldSpec(
+        "supplier_gstin",
+        ValueKind.GSTIN,
+        (_SUPPLIER_GSTIN_COMPOUND, _SUPPLIER_GSTIN_STACKED, _labelled(_GSTIN_LABEL, _GSTIN)),
     ),
     FieldSpec(
         "buyer_name",
@@ -177,6 +202,11 @@ _EWAY_SPECS: tuple[FieldSpec, ...] = (
             _labelled(r"supplier\s*(?:name)?|consignor|generated\s*by|seller\s*(?:name)?", _TEXT),
             _labelled(r"from", _TEXT),
         ),
+    ),
+    FieldSpec(
+        "supplier_gstin",
+        ValueKind.GSTIN,
+        (_SUPPLIER_GSTIN_COMPOUND, _SUPPLIER_GSTIN_STACKED, _labelled(_GSTIN_LABEL, _GSTIN)),
     ),
     FieldSpec(
         "recipient",

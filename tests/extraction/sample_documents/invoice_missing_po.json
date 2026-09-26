@@ -1,11 +1,11 @@
 {
   "document_id": "DOC-B-002",
   "document_type": "invoice",
-  "text": "TAX INVOICE\n\nSupplier: Kaveri Polymers Ltd\nGSTIN: 33AAFCK2211L1Z9\n\nBill To: Deccan Packaging Industries\nGSTIN: 36AADCD7788N1Z4\n\nInvoice No: KP/2026/1184\nInvoice Date: 02-09-2026\n\nItem: HDPE Granules Grade B\nQuantity: 45\nRate: 1,980.00\n\nGrand Total: 89,100.00\n",
+  "text": "TAX INVOICE\n\nSupplier: Kaveri Polymers Ltd\nGSTIN: 33AAFCK2211L1ZU\n\nBill To: Deccan Packaging Industries\nGSTIN: 36AADCD7788N1ZT\n\nInvoice No: KP/2026/1184\nInvoice Date: 02-09-2026\n\nItem: HDPE Granules Grade B\nQuantity: 45\nRate: 1,980.00\n\nGrand Total: 89,100.00\n",
   "pages": [
     {
       "page": 1,
-      "text": "TAX INVOICE\n\nSupplier: Kaveri Polymers Ltd\nGSTIN: 33AAFCK2211L1Z9\n\nBill To: Deccan Packaging Industries\nGSTIN: 36AADCD7788N1Z4\n\nInvoice No: KP/2026/1184\nInvoice Date: 02-09-2026\n\nItem: HDPE Granules Grade B\nQuantity: 45\nRate: 1,980.00\n\nGrand Total: 89,100.00\n",
+      "text": "TAX INVOICE\n\nSupplier: Kaveri Polymers Ltd\nGSTIN: 33AAFCK2211L1ZU\n\nBill To: Deccan Packaging Industries\nGSTIN: 36AADCD7788N1ZT\n\nInvoice No: KP/2026/1184\nInvoice Date: 02-09-2026\n\nItem: HDPE Granules Grade B\nQuantity: 45\nRate: 1,980.00\n\nGrand Total: 89,100.00\n",
       "confidence": 0.94
     }
   ],
