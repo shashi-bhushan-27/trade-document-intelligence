@@ -89,32 +89,28 @@ value editable** regardless of confidence. Approved plan:
   headings have real names, 8-digit lines are often just "OTHER"/"SEED") and
   `SAC_MSTR` (681 service codes, numeric).
 
-### Left (in order)
-See the "Progress" section at the bottom for what the latest session finished.
+### Also done (this task is complete — see "Progress" for details and the PR)
+1. **Storage + API** — `DocumentField.kind/section/label/position` (printed fields
+   are `field_name="printed.{n}"`, so `POST /corrections` works on them);
+   `LineItem` + `HsnCode` tables; `GET /documents/{id}` returns `printed_fields` +
+   `line_items` (listings don't); `PATCH /documents/{id}/line-items/{position}` →
+   one `Correction` per changed cell (`line_item.{pos}.{column}`) + learns
+   description→HSN (`master_values` field "item", HSN in `entity_name`).
+2. **HSN directory + `GET /items/suggest?query=&hsn=&limit=`** — `backend/hsn.py`
+   (see its docstring for the ranking design); `init_db` loads the workbook once.
+3. **Frontend** — all values editable; Items; "Everything on this document";
+   `ItemSuggestionInput`; one Save/Discard; any uploaded document opens for review.
 
-1. **Storage + API** — `DocumentField` gets `kind` ("key"|"printed"), `section`,
-   `label`, `position` (printed fields use `field_name="printed.{position}"` so
-   `POST /corrections` works unchanged); new `LineItem` and `HsnCode` tables;
-   add the new columns to `ADDITIVE_COLUMNS` in `backend/init_db.py`; persist in
-   `process_document_background`; return `printed_fields` + `line_items` from
-   `GET /documents/{id}` only (keep the transactions list light);
-   `PATCH /documents/{id}/line-items/{position}` writes a `Correction` per changed
-   cell (`field_name="line_item.{pos}.{column}"`) and records description↔HSN via
-   `crud.upsert_master_value(field_name="item", value=description, entity_name=hsn)`.
-2. **HSN import + suggestions** — `backend/hsn.py` importer (openpyxl; idempotent;
-   run from `setup.bat`, and from `run.bat` when the table is empty);
-   `GET /items/suggest?query=&hsn=&limit=`: match against each code's *name*
-   (heading's leading clause, not the whole legal text — "main" must beat
-   "mains"/"mainly" to reach "MAIZE (CORN)"), token-level fuzzy via rapidfuzz on a
-   vocabulary index, strong boost for codes under a printed HSN, reviewer-confirmed
-   items first. Display 6/8-digit codes with their 4-digit heading name.
-3. **Frontend** — every key field editable; new `PrintedFields.jsx` (document's own
-   sections/labels in order, editable); new `LineItems.jsx` (editable table,
-   description via `ItemSuggestionInput` → choosing sets description **and** HSN;
-   "Did you mean …?" hint); one "Save changes (N)" across key fields, printed
-   fields and line items.
-4. **Verify + ship** — tests; live end-to-end on the real documents below; browser
-   check; commit; push; open a new PR (not #12 — it's merged).
+### Possible next steps (not started; ask the user)
+- Printed-field completeness on the text path varies run to run (gpt-oss-120b at
+  low effort: 20–44 fields on the Tally invoice; Gemini text listed all 39 every
+  time). Options: a separate Gemini call just for printed fields (cost/latency),
+  or deterministic grid pairing from the layout text. Key fields and line items
+  are reliable either way.
+- Use line items in cross-document validation (e.g. sum of invoice item quantities
+  vs GRN), and cross-check item HSN against the directory (flag unknown codes).
+- GRN schema lacks date / supplier / bill number as key fields (printed fields
+  capture them now).
 
 ## Real test documents (ground truth checked by eye)
 
@@ -137,7 +133,7 @@ See the "Progress" section at the bottom for what the latest session finished.
 
 ```bash
 # tests (fast, offline; LLM calls are stubbed)
-py -3 -m pytest tests/ -q          # 250 passing at last count
+py -3 -m pytest tests/ -q          # 289 passing at last count
 py -3 -m pytest ocr/tests -q        # slow (~4 min, real PaddleOCR); regenerates
                                     # ocr/evaluation/test_documents/pdf_pages/*.png — restore with git checkout
 cd frontend && npx eslint src/ && npm run build   # one pre-existing hooks warning is expected
@@ -167,8 +163,72 @@ cd frontend && npx eslint src/ && npm run build   # one pre-existing hooks warni
 - GRN schema lacks date / supplier / bill number (printed on the GRN) — offered to
   add; user hasn't answered. The new printed-fields extraction captures them anyway.
 - Pre-existing: frontend `SettingsPanel` settings are local-only (not persisted).
+- Groq (gpt-oss) validates JSON against the schema *after* generating: long
+  printed-field lists sometimes fail with 400 `json_validate_failed`. The client
+  retries the same model once, then gpt-oss-20b, then the chain moves to Gemini.
+  `TEXT_LLM_REASONING_EFFORT=medium` failed this check every time — keep `low`.
+- Groq free tier rate-limits gpt-oss-120b (429) after a few back-to-back documents;
+  the chain falls back automatically.
+- The user's own `run.bat` servers must be restarted to pick up backend changes
+  (uvicorn runs without reload); `run.bat` runs `init_db`, which adds the new
+  columns and loads the HSN directory on their real DB (additive, verified on a copy).
+- In-app browser screenshots time out when the Claude window is behind others, and
+  a hidden pane reports a 0-px viewport (layout collapses, scrolling is a no-op) —
+  verify via `get_page_text` / `javascript_tool`, and `resize_window` 1440×900.
 
 ## Progress
 
 - 2026-09-26: plan steps 0 (checkpoint commits) and "extraction" done — commit
   `725b173`. Continuing with step 1 (storage + API).
+- 2026-09-26: steps 1 (storage + API) and 2 (HSN import + `GET /items/suggest`)
+  done — commit `9761ad0`, 278 tests passing. Notes:
+  - HSN data quirks handled in `backend/hsn.py`: codes that lost a leading zero
+    ("30559"), a code with a space ("2307 00"), one description cell typed as an
+    ArrayFormula ("=--- LUNGI"), 8-digit lines that repeat their heading text.
+  - Pure string similarity can't rank "main" → maize above "marine"/"manioc", so a
+    curated `datasets/hsn/major_items.csv` (42 agri commodities, Indian trade names
+    as aliases, codes verified against the directory by a test) plus
+    `HSN_PRIORITY_CHAPTERS` (env, default agri chapters) act as multiplicative priors.
+    Ranking order: printed HSN (+50) > reviewer-confirmed (×1.4) > major (×1.3) >
+    priority chapters (×1.15). Response `score` is the raw text match (0-100).
+  - `init_db` now loads the directory when `hsn_codes` is empty (non-fatal if
+    openpyxl is missing); `openpyxl>=3.1` added to requirements.txt.
+  - Verified on a copy of the real DB: 4 columns added, 16 docs / 110 fields intact,
+    22,609 codes loaded; suggest ≈ 40 ms warm (first call builds the index ≈ 0.8 s).
+  - Next: step 3 (frontend).
+- 2026-09-26: step 3 (frontend) — commits `6920468`, `62a0e27`:
+  - `ExtractedFields.jsx`: every key field is an input (raw value; ₹/unit shown as
+    adornments so saved corrections stay machine-readable); title follows the doc type.
+  - New `PrintedFields.jsx` ("Everything on this document": consecutive fields grouped
+    under the document's own headings, in order), `LineItems.jsx` (editable table),
+    `ItemSuggestionInput.jsx` (dropdown from `/items/suggest`; choosing sets description
+    **and** HSN; out of focus a "Did you mean …?" hint when a trusted match scores < 90,
+    or "HSN for …" when the HSN cell is empty), `OcrRead.jsx` (shared).
+  - `ReviewerCorrection.jsx` lists every pending change (key/printed/item cells) with
+    Save N changes + Discard; with no edits it still offers "Confirm value".
+  - `App.jsx`: normalizes `printed_fields`/`line_items`; one save posts corrections for
+    key + printed fields and PATCHes changed item cells; right column (original
+    document + OCR text) is sticky ≥1101px so the side-by-side view holds while scrolling.
+  - `backend/hsn.py`: index build guarded by a lock (UI asks for every row at once).
+  - The user had their own `run.bat` servers running (8000 on the real DB, 5173) —
+    browser checks use a separate backend :8010 on a DB copy + frontend :5180
+    (scratch launchers `run_check_backend.py` / `run_check_frontend.cmd`; the check
+    backend adds CORS for :5180). Temporary `D:\trade-document-intelligence\.claude\launch.json`
+    (deleted after the check).
+  - Browser check found and fixed: document cards only ever opened the file picker
+    (an uploaded e-way bill / GRN / weighbridge couldn't be reviewed) — an uploaded
+    card now opens it, "Replace file" re-uploads; a transaction without an invoice
+    showed nothing (placeholder won the default pick); items moved above printed
+    fields and the save panel into the left column so the sticky original stays
+    beside the items. Verified: "main" → dropdown "Maize · HSN 1005 · Common item",
+    choosing sets description + HSN; save → 2 cell corrections + learned item; next
+    time "Maize · Confirmed before" ranks first and an out-of-focus "Did you mean
+    Maize (HSN 1005)?" hint appears; key + printed field corrections saved; Discard.
+- 2026-09-26: live e2e (real keys, DB copy) — e-way IF26_462: 32 printed fields in
+  its 5 sections + 1 item (suggest → Crude soybean oil 15071000); invoice
+  STS/25-26/8: both item rows exact; GRN 829 (vision): maize 31180 kgs @ 27.15,
+  suggest → Maize 1005. Printed-field completeness on the Tally invoice was weak
+  (20–26 fields, grid missed) → commit `4599a72`: prompt covers grid boxes /
+  unlabelled blocks and drops titles/table headings; multi-line values grounded
+  line by line; numbers grounded as numbers; blank non-fields filtered; retry on
+  Groq `json_validate_failed`. Now 30–44 fields incl. the grid. 289 tests passing.
