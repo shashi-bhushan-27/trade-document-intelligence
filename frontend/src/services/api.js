@@ -151,6 +151,10 @@ function normalizeDocumentResponse(
     status:
       data.status ??
       "processed",
+
+    source_engine:
+      data.source_engine ??
+      null,
   };
 }
 
@@ -640,16 +644,19 @@ export async function uploadDocument(
 
 
 /* =========================================================
-   2. POST /documents/process
+   2. WAIT FOR BACKGROUND PROCESSING
 
-   The real backend runs OCR and field extraction
-   synchronously inside /documents/upload, so there is
-   no separate process step to call. This stays a no-op
-   so the upload flow (which always calls it) keeps working
-   unchanged in both mock and real mode.
+   /documents/upload returns as soon as the file is saved;
+   OCR, routing and extraction run in a background task
+   (OCR, and the Gemini vision fallback for handwritten
+   documents, can take a while). Poll GET /documents/{id}
+   until its status leaves "processing".
 ========================================================= */
 
-export async function processDocument(
+const PROCESSING_POLL_INTERVAL_MS = 2000;
+const PROCESSING_TIMEOUT_MS = 5 * 60 * 1000;
+
+export async function waitForDocumentProcessing(
   documentId
 ) {
   if (USE_MOCK_API) {
@@ -661,20 +668,33 @@ export async function processDocument(
 
       status:
         "processed",
-
-      message:
-        "Document processed successfully",
     };
   }
 
 
-  return {
-    document_id:
-      documentId,
+  const deadline =
+    Date.now() + PROCESSING_TIMEOUT_MS;
 
-    status:
-      "processed",
-  };
+  while (Date.now() < deadline) {
+
+    const document =
+      await request(
+        `/documents/${documentId}`
+      );
+
+    if (document?.status !== "processing") {
+      return document;
+    }
+
+    await delay(
+      PROCESSING_POLL_INTERVAL_MS
+    );
+  }
+
+
+  throw new Error(
+    "Document is still processing. Check back in a moment."
+  );
 }
 
 
@@ -1230,6 +1250,45 @@ export async function saveCorrection(
         ),
     }
   );
+}
+
+
+/* =========================================================
+   7. GET /master-values/suggest
+
+   Known-good values (from past reviewer corrections) that
+   fuzzy-match what was extracted, e.g. the right GSTIN when
+   OCR misread one character.
+========================================================= */
+
+export async function suggestMasterValues(
+  fieldName,
+  query
+) {
+  if (
+    USE_MOCK_API ||
+    !query ||
+    !String(query).trim()
+  ) {
+    return [];
+  }
+
+
+  const params =
+    new URLSearchParams({
+      field_name: fieldName,
+      query: String(query),
+      limit: "5",
+    });
+
+
+  const response =
+    await request(
+      `/master-values/suggest?${params}`
+    );
+
+
+  return response?.suggestions || [];
 }
 
 

@@ -23,7 +23,7 @@ import {
   getDocument,
   getTransactionValidation,
   uploadDocument,
-  processDocument,
+  waitForDocumentProcessing,
   saveCorrection,
 } from "./services/api";
 
@@ -262,6 +262,10 @@ function normalizeDocument(
     ocrConfidence:
       document.ocr
         ?.ocr_confidence ??
+      null,
+
+    sourceEngine:
+      document.source_engine ||
       null,
 
     fields:
@@ -881,7 +885,25 @@ function App() {
      LOW CONFIDENCE FIELD
   ========================================================= */
 
+  /*
+    Every flagged field the reviewer has changed gets saved, not
+    just the first one - a handwritten invoice can flag all of
+    them at once. With no edits, saving confirms the first flagged
+    field as correct (its value is kept, confidence goes to 100%).
+  */
+
+  const editedFields =
+    selectedDocument
+      ?.fields
+      ?.filter(
+        (field) =>
+          field.value !==
+          field.originalValue
+      ) || [];
+
+
   const reviewField =
+    editedFields[0] ||
     selectedDocument
       ?.fields
       ?.find(
@@ -903,6 +925,18 @@ function App() {
       return;
     }
 
+    const fieldsToSave =
+      editedFields.length > 0
+        ? editedFields
+        : [reviewField];
+
+    const savedKeys =
+      new Set(
+        fieldsToSave.map(
+          (field) => field.key
+        )
+      );
+
 
     setSavingCorrection(
       true
@@ -916,23 +950,26 @@ function App() {
 
     try {
 
-      await saveCorrection({
+      for (const field of fieldsToSave) {
 
-        transactionId,
+        await saveCorrection({
 
-        documentId:
-          selectedDocument
-            ?.document_id,
+          transactionId,
 
-        fieldKey:
-          reviewField.key,
+          documentId:
+            selectedDocument
+              ?.document_id,
 
-        originalValue:
-          reviewField.originalValue,
+          fieldKey:
+            field.key,
 
-        correctedValue:
-          reviewField.value,
-      });
+          originalValue:
+            field.originalValue,
+
+          correctedValue:
+            field.value,
+        });
+      }
 
 
       setSelectedDocument(
@@ -948,8 +985,9 @@ function App() {
             fields:
               current.fields.map(
                 (field) =>
-                  field.key ===
-                  reviewField.key
+                  savedKeys.has(
+                    field.key
+                  )
                     ? {
                         ...field,
 
@@ -1200,12 +1238,20 @@ function App() {
 
 
       /* =========================================
-         2. POST /documents/process
+         2. WAIT FOR BACKGROUND OCR + EXTRACTION
       ========================================= */
 
-      await processDocument(
-        documentId
-      );
+      const processed =
+        await waitForDocumentProcessing(
+          documentId
+        );
+
+      if (processed?.status === "failed") {
+        alert(
+          "OCR/extraction failed for this document. " +
+            "Check the backend log, then re-upload it."
+        );
+      }
 
 
       /* =========================================
@@ -1540,6 +1586,11 @@ function App() {
                   updateField
                 }
 
+                sourceEngine={
+                  selectedDocument
+                    ?.sourceEngine
+                }
+
               />
 
               <DocumentPreview
@@ -1563,6 +1614,10 @@ function App() {
 
               onSave={
                 handleSaveCorrection
+              }
+
+              pendingCount={
+                editedFields.length
               }
 
               saving={

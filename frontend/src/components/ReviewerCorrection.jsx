@@ -5,8 +5,16 @@ import {
 export default function ReviewerCorrection({
   field,
   onSave,
+  pendingCount = 0,
   saving = false,
 }) {
+  const saveLabel =
+    pendingCount > 1
+      ? `Save ${pendingCount} corrections`
+      : pendingCount === 1
+        ? "Save correction"
+        : "Confirm value";
+
   return (
     <section className="panel review-panel">
 
@@ -69,7 +77,7 @@ export default function ReviewerCorrection({
 
             {saving
               ? "Saving..."
-              : "Save correction"}
+              : saveLabel}
           </button>
 
         </div>

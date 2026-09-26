@@ -1167,3 +1167,121 @@ button {
 
   font-weight: 400;
 }
+
+/* =========================================================
+   FIELD SUGGESTIONS (known values from past corrections)
+========================================================= */
+
+.suggestion-field {
+  width: 100%;
+
+  max-width: 360px;
+}
+
+.suggestion-list {
+  margin: 6px 0 0;
+
+  padding: 4px;
+
+  list-style: none;
+
+  border: 1px solid #e2e5e9;
+
+  border-radius: 6px;
+
+  background: #ffffff;
+}
+
+.suggestion-heading {
+  padding: 4px 8px 2px;
+
+  color: #636c76;
+
+  font-size: 11px;
+
+  font-weight: 500;
+
+  text-transform: uppercase;
+
+  letter-spacing: 0.04em;
+}
+
+.suggestion-option {
+  display: flex;
+
+  flex-wrap: wrap;
+
+  align-items: baseline;
+
+  gap: 4px 10px;
+
+  width: 100%;
+
+  padding: 7px 8px;
+
+  border: none;
+
+  border-radius: 4px;
+
+  background: transparent;
+
+  color: #20252a;
+
+  text-align: left;
+
+  cursor: pointer;
+}
+
+.suggestion-option:hover,
+.suggestion-option.active {
+  background: #f1f3f5;
+}
+
+.suggestion-value {
+  font-size: 13px;
+
+  font-weight: 500;
+
+  font-variant-numeric: tabular-nums;
+
+  overflow-wrap: anywhere;
+}
+
+.suggestion-entity {
+  color: #636c76;
+
+  font-size: 12px;
+}
+
+.suggestion-score {
+  margin-left: auto;
+
+  color: #1f7a4d;
+
+  font-size: 12px;
+
+  font-variant-numeric: tabular-nums;
+}
+
+
+/* =========================================================
+   EXTRACTION SOURCE (which path produced the fields)
+========================================================= */
+
+.extraction-source {
+  display: inline-flex;
+
+  align-items: center;
+
+  margin-top: 10px;
+
+  padding: 3px 8px;
+
+  border-radius: 999px;
+
+  background: #f1f3f5;
+
+  color: #454c54;
+
+  font-size: 12px;
+}
