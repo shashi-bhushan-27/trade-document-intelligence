@@ -101,7 +101,7 @@ def test_unsupported_document_type_fails_without_calling_the_model(tmp_path):
     image = tmp_path / "doc.jpg"
     image.write_bytes(b"\xff\xd8\xff")
 
-    result = extract_from_image(image, "weighbridge_receipt", config=_config(), client=object())
+    result = extract_from_image(image, "purchase_order", config=_config(), client=object())
 
     assert result.error == "unsupported_document_type"
 

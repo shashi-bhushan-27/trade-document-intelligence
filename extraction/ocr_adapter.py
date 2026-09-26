@@ -38,6 +38,11 @@ _TYPE_ALIASES = {
     "grn": DocumentType.GRN,
     "goods receipt note": DocumentType.GRN,
     "goods receipt": DocumentType.GRN,
+    "weighbridge": DocumentType.WEIGHBRIDGE,
+    "weighbridge receipt": DocumentType.WEIGHBRIDGE,
+    "weigh bridge": DocumentType.WEIGHBRIDGE,
+    "weighment slip": DocumentType.WEIGHBRIDGE,
+    "weight slip": DocumentType.WEIGHBRIDGE,
 }
 
 _TYPE_MARKERS: dict[DocumentType, tuple[tuple[str, int], ...]] = {
@@ -54,6 +59,12 @@ _TYPE_MARKERS: dict[DocumentType, tuple[tuple[str, int], ...]] = {
         (r"(?:received|accepted)\s*(?:qty|quantity)", 2),
         (r"(?:qty|quantity)\s*received", 2),
         (r"goods\s*received", 2),
+    ),
+    DocumentType.WEIGHBRIDGE: (
+        (r"weigh\s*bridge", 4),
+        (r"weighment", 3),
+        (r"tare\s*(?:wt|weight)", 2),
+        (r"gross\s*(?:wt|weight)", 1),
     ),
     DocumentType.INVOICE: (
         (r"tax\s*invoice", 4),

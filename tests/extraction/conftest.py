@@ -19,7 +19,8 @@ SAMPLE_DIR = Path(__file__).parent / "sample_documents"
 def offline_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep every test away from a live provider, whatever the local environment."""
     monkeypatch.setenv("EXTRACTION_LLM_ENABLED", "false")
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    for key in ("GEMINI_API_KEY", "GROQ_API_KEY", "TEXT_LLM_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
 
 
 def load_sample(name: str) -> dict[str, Any]:

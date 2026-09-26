@@ -45,7 +45,7 @@ from extraction.schemas import (
     field_names_for,
     model_for,
 )
-from extraction.validation import comparison_key, validate
+from extraction.validation import ValueKind, comparison_key, validate
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +138,9 @@ class DocumentExtractor:
             document_id=ocr.document_id,
             document_type_confidence=type_confidence,
             warnings=warnings,
+            llm_model=(
+                getattr(self._llm_client, "last_model", None) if model_fields else None
+            ),
         )
 
     def _resolve_document_type(
@@ -193,6 +196,11 @@ class DocumentExtractor:
         """Reconcile rule and model evidence for one field into a final answer."""
         candidates = extract_candidates(spec, ocr.text)
         readable = [candidate for candidate in candidates if not candidate.unreadable]
+        only_unreadable = bool(candidates) and not readable
+        if guess is not None and guess.value is None:
+            # The model read the document and found no value; only an
+            # explicit "Label: value" match is strong enough to overrule it.
+            readable = [candidate for candidate in readable if candidate.explicit]
 
         model_value = guess.value if guess else None
         model_supported = bool(model_value) and is_supported_by_text(
@@ -201,13 +209,13 @@ class DocumentExtractor:
         if model_value and not model_supported:
             logger.info("discarded unsupported model value for field %s", spec.name)
 
-        selection = _select_value(readable, model_value if model_supported else None)
+        selection = _select_value(readable, model_value if model_supported else None, spec.kind)
         if selection is None:
             return _empty_field(
-                unreadable=bool(candidates) and not readable,
+                unreadable=only_unreadable,
                 unsupported=bool(model_value) and not model_supported,
                 model_reason=guess.reason if guess else None,
-                source_text=candidates[0].source_text if candidates and not readable else None,
+                source_text=candidates[0].source_text if only_unreadable else None,
             )
 
         raw_value, source_text, source, conflicting = selection
@@ -241,16 +249,28 @@ class DocumentExtractor:
 
 
 def _select_value(
-    readable: list[RuleCandidate], model_value: str | None
+    readable: list[RuleCandidate], model_value: str | None, kind: ValueKind
 ) -> tuple[str, str | None, EvidenceSource, bool] | None:
-    """Choose the value to report and record where the evidence came from."""
+    """Choose the value to report and record where the evidence came from.
+
+    When the rules and the model disagree, an explicit "Label: value" rule
+    match wins - the document states the value, so the model has likely
+    confused two similar fields (ordered vs received quantity). A rule
+    value that was merely adjacent to its label is weaker than the model's
+    grounded reading: on table layouts that adjacency usually picks up the
+    next column's header ("Invoice No.   e-Way Bill No."), which is noise
+    rather than evidence, so it neither wins nor counts as a conflict.
+    """
     conflicting = len(readable) > 1
 
     if readable and model_value:
-        matched = _matching_candidate(readable, model_value)
+        matched = _matching_candidate(readable, model_value, kind)
         if matched is not None:
             return matched.value, matched.source_text, EvidenceSource.RULE_AND_MODEL, conflicting
-        return readable[0].value, readable[0].source_text, EvidenceSource.RULE, True
+        explicit = [candidate for candidate in readable if candidate.explicit]
+        if explicit:
+            return explicit[0].value, explicit[0].source_text, EvidenceSource.RULE, True
+        return model_value, None, EvidenceSource.MODEL, False
 
     if readable:
         return readable[0].value, readable[0].source_text, EvidenceSource.RULE, conflicting
@@ -261,13 +281,34 @@ def _select_value(
     return None
 
 
+_NORMALIZED_KINDS = frozenset(
+    {
+        ValueKind.DATE,
+        ValueKind.QUANTITY,
+        ValueKind.AMOUNT,
+        ValueKind.VEHICLE,
+        ValueKind.EWAY_NUMBER,
+        ValueKind.GSTIN,
+    }
+)
+
+
+def _same_value(kind: ValueKind, first: str, second: str) -> bool:
+    """Whether two readings are the same value: "5,10,000.00" and "510000",
+    or "10/09/2026" and "2026-09-10", agree once normalized."""
+    if kind in _NORMALIZED_KINDS:
+        a, b = validate(kind, first), validate(kind, second)
+        if a.format_valid and b.format_valid:
+            return a.value == b.value
+    return comparison_key(first) == comparison_key(second)
+
+
 def _matching_candidate(
-    candidates: list[RuleCandidate], model_value: str
+    candidates: list[RuleCandidate], model_value: str, kind: ValueKind
 ) -> RuleCandidate | None:
     """Return the rule candidate the model agrees with, if any."""
-    key = comparison_key(model_value)
     for candidate in candidates:
-        if comparison_key(candidate.value) == key:
+        if _same_value(kind, candidate.value, model_value):
             return candidate
     return None
 

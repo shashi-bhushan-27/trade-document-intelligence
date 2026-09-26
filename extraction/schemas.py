@@ -22,6 +22,7 @@ class DocumentType(str, Enum):
     INVOICE = "invoice"
     EWAY_BILL = "eway_bill"
     GRN = "grn"
+    WEIGHBRIDGE = "weighbridge"
 
 
 class FieldReason(str, Enum):
@@ -144,15 +145,35 @@ class GRNExtraction(BaseModel):
     po_number: ExtractedField = Field(default_factory=ExtractedField.missing)
     item: ExtractedField = Field(default_factory=ExtractedField.missing)
     received_quantity: ExtractedField = Field(default_factory=ExtractedField.missing)
+    # The weight received, when printed (often in the same column as the
+    # item count). What the weighbridge check compares net weight against.
+    received_weight: ExtractedField = Field(default_factory=ExtractedField.missing)
     vehicle_number: ExtractedField = Field(default_factory=ExtractedField.missing)
 
 
-DocumentExtractionModel = Union[InvoiceExtraction, EWayBillExtraction, GRNExtraction]
+class WeighbridgeExtraction(BaseModel):
+    """Fields extracted from a weighbridge receipt (weighment slip)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slip_number: ExtractedField = Field(default_factory=ExtractedField.missing)
+    vehicle_number: ExtractedField = Field(default_factory=ExtractedField.missing)
+    material: ExtractedField = Field(default_factory=ExtractedField.missing)
+    gross_weight: ExtractedField = Field(default_factory=ExtractedField.missing)
+    tare_weight: ExtractedField = Field(default_factory=ExtractedField.missing)
+    net_weight: ExtractedField = Field(default_factory=ExtractedField.missing)
+    weighment_date: ExtractedField = Field(default_factory=ExtractedField.missing)
+
+
+DocumentExtractionModel = Union[
+    InvoiceExtraction, EWayBillExtraction, GRNExtraction, WeighbridgeExtraction
+]
 
 DOCUMENT_MODELS: dict[DocumentType, type[BaseModel]] = {
     DocumentType.INVOICE: InvoiceExtraction,
     DocumentType.EWAY_BILL: EWayBillExtraction,
     DocumentType.GRN: GRNExtraction,
+    DocumentType.WEIGHBRIDGE: WeighbridgeExtraction,
 }
 
 
@@ -197,6 +218,10 @@ class ExtractionResult(BaseModel):
     fields: dict[str, ExtractedField] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
+    model: str | None = Field(
+        default=None,
+        description="The language model that contributed to this result, if any.",
+    )
 
     @classmethod
     def from_document_model(
@@ -208,6 +233,7 @@ class ExtractionResult(BaseModel):
         document_type_confidence: float = 1.0,
         warnings: list[str] | None = None,
         error: str | None = None,
+        llm_model: str | None = None,
     ) -> ExtractionResult:
         """Build a result from a validated per-document-type schema instance."""
         fields = {name: getattr(model, name) for name in type(model).model_fields}
@@ -219,6 +245,7 @@ class ExtractionResult(BaseModel):
             fields=fields,
             warnings=warnings or [],
             error=error,
+            model=llm_model,
         )
 
     @classmethod
