@@ -12,6 +12,7 @@ import TransactionSelector from "./components/TransactionSelector";
 import DocumentsPanel from "./components/DocumentsPanel";
 import ExtractedFields from "./components/ExtractedFields";
 import DocumentPreview from "./components/DocumentPreview";
+import OcrTextView from "./components/OcrTextView";
 import ReviewerCorrection from "./components/ReviewerCorrection";
 import ValidationPanel from "./components/ValidationPanel";
 import ReviewQueue from "./components/ReviewQueue";
@@ -27,22 +28,15 @@ import {
   saveCorrection,
 } from "./services/api";
 
+import {
+  fieldNeedsReview,
+  formatFieldLabel,
+} from "./utils/review";
+
 
 /* =========================================================
    HELPERS
 ========================================================= */
-
-function formatFieldLabel(
-  key = ""
-) {
-  return key
-    .replace(/_/g, " ")
-    .replace(
-      /\b\w/g,
-      (char) =>
-        char.toUpperCase()
-    );
-}
 
 
 function formatFieldValue(
@@ -109,6 +103,7 @@ const EXPECTED_DOCUMENT_TYPES = [
   "invoice",
   "eway_bill",
   "grn",
+  "weighbridge",
 ];
 
 function withPlaceholderDocuments(
@@ -169,6 +164,13 @@ function normalizeDocumentFields(
   }
 
 
+  const ocrText =
+    document.ocr?.raw_text || "";
+
+  const charConfidences =
+    document.ocr?.char_confidences || null;
+
+
   return Object.entries(
     document.fields
   ).map(
@@ -187,6 +189,31 @@ function normalizeDocumentFields(
         );
 
 
+      const needsReview =
+        fieldNeedsReview(field);
+
+
+      /*
+        What OCR actually read for this value, sliced from the
+        document's OCR text by the span the backend located -
+        e.g. "33,32,385.00" for an amount stored as 3332385.
+      */
+      const span =
+        field.ocr?.span;
+
+      const ocrRead =
+        field.ocr && span
+          ? {
+              text: ocrText.slice(span[0], span[1]),
+              charConfidences: charConfidences
+                ? charConfidences.slice(span[0], span[1])
+                : null,
+              confidence: field.ocr.confidence,
+              minCharConfidence: field.ocr.min_char_confidence,
+            }
+          : null;
+
+
       return {
         key,
 
@@ -202,9 +229,12 @@ function normalizeDocumentFields(
 
         confidence,
 
+        needsReview,
+
+        ocrRead,
+
         status:
-          confidence <
-          0.75
+          needsReview
             ? "Needs review"
             : "Accepted",
 
@@ -263,6 +293,22 @@ function normalizeDocument(
       document.ocr
         ?.ocr_confidence ??
       null,
+
+    /*
+      Document-level OCR quality plus the text and its
+      per-character confidences, for the OCR text view.
+    */
+    ocr:
+      document.ocr
+        ? {
+            text: document.ocr.raw_text || "",
+            charConfidences: document.ocr.char_confidences || null,
+            pageConfidence: document.ocr.ocr_confidence ?? null,
+            charConfidence: document.ocr.char_confidence ?? null,
+            lowConfidenceCharRatio: document.ocr.low_confidence_char_ratio ?? null,
+            lowConfidenceTextRatio: document.ocr.low_confidence_text_ratio ?? null,
+          }
+        : null,
 
     sourceEngine:
       document.source_engine ||
@@ -323,11 +369,7 @@ function calculateTransactionStats(
 
   const fieldsFlagged =
     allFields.filter(
-      (field) =>
-        Number(
-          field.confidence ||
-            0
-        ) < 0.75
+      fieldNeedsReview
     ).length;
 
 
@@ -907,11 +949,7 @@ function App() {
     selectedDocument
       ?.fields
       ?.find(
-        (field) =>
-          Number(
-            field.confidence ||
-              0
-          ) < 0.75
+        fieldNeedsReview
       );
 
 
@@ -993,6 +1031,9 @@ function App() {
 
                         confidence:
                           1,
+
+                        needsReview:
+                          false,
 
                         status:
                           "Accepted",
@@ -1078,7 +1119,7 @@ function App() {
   function promptDocumentType() {
 
     const input = window.prompt(
-      "What type of document is this?\nEnter one of: invoice, eway_bill, grn",
+      `What type of document is this?\nEnter one of: ${EXPECTED_DOCUMENT_TYPES.join(", ")}`,
       "invoice"
     );
 
@@ -1092,11 +1133,7 @@ function App() {
       .replace(/[\s-]+/g, "_");
 
     if (
-      [
-        "invoice",
-        "eway_bill",
-        "grn",
-      ].includes(normalized)
+      EXPECTED_DOCUMENT_TYPES.includes(normalized)
     ) {
       return normalized;
     }
@@ -1105,8 +1142,12 @@ function App() {
       return "eway_bill";
     }
 
+    if (normalized.includes("weigh")) {
+      return "weighbridge";
+    }
+
     window.alert(
-      `Unrecognized document type "${input}". Enter invoice, eway_bill, or grn.`
+      `Unrecognized document type "${input}". Enter one of: ${EXPECTED_DOCUMENT_TYPES.join(", ")}.`
     );
 
     return null;
@@ -1593,13 +1634,23 @@ function App() {
 
               />
 
-              <DocumentPreview
+              <div>
 
-                document={
-                  selectedDocument
-                }
+                <DocumentPreview
 
-              />
+                  document={
+                    selectedDocument
+                  }
+
+                />
+
+                <OcrTextView
+                  ocr={
+                    selectedDocument?.ocr
+                  }
+                />
+
+              </div>
 
             </div>
 

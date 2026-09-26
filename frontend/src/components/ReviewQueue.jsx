@@ -1,3 +1,36 @@
+import {
+  fieldNeedsReview,
+  formatFieldLabel,
+} from "../utils/review";
+
+/*
+  Real transactions carry their fields per document
+  ({ documents: [{ fields: { name: {...} } }] }); mock data
+  carries a flat extractedFields list.
+*/
+function fieldsOf(transaction) {
+  if (transaction.extractedFields?.length) {
+    return transaction.extractedFields.map(
+      (field) => ({
+        ...field,
+        documentKey: "mock",
+      })
+    );
+  }
+
+  return (transaction.documents || []).flatMap(
+    (document) =>
+      Object.entries(document.fields || {}).map(
+        ([key, field]) => ({
+          ...field,
+          key,
+          label: `${formatFieldLabel(key)} (${document.name || formatFieldLabel(document.type || "")})`,
+          documentKey: document.document_id,
+        })
+      )
+  );
+}
+
 export default function ReviewQueue({
   transactions = [],
   onOpenTransaction,
@@ -5,14 +38,8 @@ export default function ReviewQueue({
   const reviewItems =
     transactions.flatMap(
       (transaction) =>
-        (transaction.extractedFields ||
-          [])
-          .filter(
-            (field) =>
-              Number(
-                field.confidence || 0
-              ) < 0.75
-          )
+        fieldsOf(transaction)
+          .filter(fieldNeedsReview)
           .map((field) => ({
             transactionId:
               transaction.id,
@@ -49,7 +76,7 @@ export default function ReviewQueue({
               <button
                 type="button"
                 className="review-item"
-                key={`${item.transactionId}-${item.field.key}`}
+                key={`${item.transactionId}-${item.field.documentKey}-${item.field.key}`}
                 onClick={() =>
                   onOpenTransaction(
                     item.transactionId
@@ -69,7 +96,7 @@ export default function ReviewQueue({
 
                   <div>
                     Current value:{" "}
-                    {item.field.value}
+                    {item.field.value ?? "—"}
                   </div>
 
                 </div>

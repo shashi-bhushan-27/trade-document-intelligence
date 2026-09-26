@@ -143,6 +143,22 @@ function normalizeDocumentResponse(
             data.ocr_confidence ??
             0
         ),
+
+      char_confidence:
+        data.ocr?.char_confidence ??
+        null,
+
+      low_confidence_char_ratio:
+        data.ocr?.low_confidence_char_ratio ??
+        null,
+
+      low_confidence_text_ratio:
+        data.ocr?.low_confidence_text_ratio ??
+        null,
+
+      char_confidences:
+        data.ocr?.char_confidences ??
+        null,
     },
 
     fields:
@@ -1110,6 +1126,9 @@ const BACKEND_CHECK_TYPE_MAP = {
 
   invoice_grn_quantity:
     "invoice_vs_grn_quantity",
+
+  weighbridge_grn_invoice_weight:
+    "weighbridge_vs_grn_weight",
 };
 
 /*
@@ -1132,6 +1151,7 @@ function adaptBackendValidationResult(
   let invoiceValue = null;
   let ewayValue = null;
   let grnValue = null;
+  let weighbridgeValue = null;
 
   if (
     check ===
@@ -1151,6 +1171,12 @@ function adaptBackendValidationResult(
   ) {
     invoiceValue = item.value_1;
     grnValue = item.value_2;
+  } else if (
+    check ===
+    "weighbridge_vs_grn_weight"
+  ) {
+    weighbridgeValue = item.value_1;
+    grnValue = item.value_2;
   }
 
   return {
@@ -1159,6 +1185,7 @@ function adaptBackendValidationResult(
     invoice_value: invoiceValue,
     eway_value: ewayValue,
     grn_value: grnValue,
+    weighbridge_value: weighbridgeValue,
     difference: item.difference,
     message: item.message,
   };
