@@ -1,35 +1,58 @@
 import FieldSuggestionInput from "./FieldSuggestionInput";
+import OcrRead from "./OcrRead";
 
-const SOURCE_ENGINE_LABELS = {
-  gemini_vision:
-    "Read from the image by Gemini (handwritten / low-confidence fallback)",
-  "ocr_text+gemini":
-    "Extracted from OCR text by Gemini",
-  ocr_text_rules_only:
-    "Extracted from OCR text by rules only (Gemini not configured)",
-};
+/*
+  source_engine is "<path>+<model>" (e.g. "ocr_text+openai/gpt-oss-120b",
+  "vision+gemini-3.8-flash") or "ocr_text_rules_only".
+*/
+function describeSource(sourceEngine) {
+  if (!sourceEngine) {
+    return null;
+  }
+
+  if (sourceEngine === "ocr_text_rules_only") {
+    return "Extracted from OCR text by rules only (no language model configured)";
+  }
+
+  const [path, model] = sourceEngine.split(/\+(.*)/s);
+
+  if (path === "vision" || path === "gemini_vision") {
+    return `Read from the image by ${model || "Gemini"} (handwritten / low-confidence fallback)`;
+  }
+
+  if (path === "ocr_text") {
+    return `Extracted from OCR text by ${model || "a language model"}`;
+  }
+
+  return sourceEngine;
+}
+
 
 export default function ExtractedFields({
   fields = [],
   onFieldChange,
   sourceEngine = null,
+  documentName = null,
 }) {
+  const source = describeSource(sourceEngine);
+
   return (
     <section className="panel">
 
       <div className="section-title">
-        Extracted fields — supplier invoice
+        Key fields{documentName ? ` — ${documentName}` : ""}
       </div>
 
       <div className="section-description">
-        OCR confidence per field. Fields below
-        the confidence threshold require review.
+        The fields cross-document checks rely on. Confidence is how sure
+        extraction is of each value; OCR read is how clearly those
+        characters were recognized. Every value can be edited; fields
+        below the review threshold need a reviewer.
       </div>
 
-      {sourceEngine && (
+      {source && (
         <div className="extraction-source">
-          {SOURCE_ENGINE_LABELS[sourceEngine] ||
-            sourceEngine}
+          {source}
         </div>
       )}
 
@@ -43,6 +66,7 @@ export default function ExtractedFields({
               <th>Field</th>
               <th>Value</th>
               <th>Confidence</th>
+              <th>OCR read</th>
               <th>Status</th>
             </tr>
           </thead>
@@ -53,7 +77,7 @@ export default function ExtractedFields({
             {fields.length === 0 ? (
               <tr>
                 <td
-                  colSpan="4"
+                  colSpan="5"
                   className="empty-table"
                 >
                   No extracted fields available.
@@ -70,9 +94,7 @@ export default function ExtractedFields({
                   );
 
                 const needsReview =
-                  Number(
-                    field.confidence || 0
-                  ) < 0.75;
+                  field.needsReview;
 
 
                 return (
@@ -87,7 +109,14 @@ export default function ExtractedFields({
 
                     <td>
 
-                      {needsReview ? (
+                      <div className="field-with-adornment">
+
+                        {field.currency && (
+                          <span className="field-adornment">
+                            {field.currency === "INR" ? "₹" : field.currency}
+                          </span>
+                        )}
+
                         <FieldSuggestionInput
                           fieldKey={field.key}
                           label={field.label}
@@ -99,9 +128,14 @@ export default function ExtractedFields({
                             )
                           }
                         />
-                      ) : (
-                        field.value
-                      )}
+
+                        {field.unit && (
+                          <span className="field-adornment">
+                            {field.unit}
+                          </span>
+                        )}
+
+                      </div>
 
                     </td>
 
@@ -118,6 +152,11 @@ export default function ExtractedFields({
                         {percentage}%
                       </span>
 
+                    </td>
+
+
+                    <td>
+                      <OcrRead ocrRead={field.ocrRead} />
                     </td>
 
 

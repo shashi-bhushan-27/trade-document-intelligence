@@ -22,6 +22,7 @@ from extraction.validation import (
     collapse_whitespace,
     comparison_key,
     is_identifier_stopword,
+    looks_like_gstin,
     looks_unreadable,
     parse_date,
     parse_number,
@@ -86,6 +87,167 @@ class RuleCandidate:
     value: str
     source_text: str
     unreadable: bool
+    # True when the label and value are joined by an explicit separator
+    # ("Invoice No: X", "Vehicle No. : X") - a statement that X is the
+    # value. False when they are merely adjacent: on a table layout the
+    # text after a column header is often the next column's header
+    # ("Invoice No.   e-Way Bill No."), not a value.
+    explicit: bool = True
+
+
+_EXPLICIT_SEPARATOR = re.compile(r"[:#\-–]\s*$")
+
+
+class _Found:
+    """Match-like result for the non-regex patterns below: group(1) is the
+    value, group(0) the evidence text, and explicit is decided by the
+    pattern itself rather than by the separator check."""
+
+    def __init__(self, text: str, start: int, value_start: int, end: int, value: str, explicit: bool):
+        self._text, self._start, self._value_start, self._end = text, start, value_start, end
+        self._value = value
+        self.explicit = explicit
+
+    def group(self, index: int) -> str:
+        return self._value if index == 1 else self._text[self._start:self._end]
+
+    def start(self, index: int) -> int:
+        return self._start if index == 0 else self._value_start
+
+
+class _BelowHeading:
+    """A value in the table cell directly beneath its column heading.
+
+    Tally-style invoices print a grid of headings ("Invoice No.", "Dated",
+    "Buyer's Order No.") with each value on the next row, in the same
+    column. Requires the layout-preserving OCR text (ocr/engine/layout.py).
+    Strict on purpose: the aligned cell must be exactly one value token, so
+    the next heading in the grid ("Dispatch Doc No.") is never taken as a
+    value - it simply ends the search.
+    """
+
+    _CELL = re.compile(r"(?:(?<=\s\s)|^)\S+(?: \S+)*")
+
+    def __init__(self, label: str, value: str, max_rows_below: int = 2, tolerance: int = 2):
+        self._label = re.compile(rf"(?<![A-Za-z0-9])(?:{label})(?![A-Za-z0-9])", re.IGNORECASE)
+        self._value = re.compile(value, re.IGNORECASE)
+        self._max_rows_below = max_rows_below
+        self._tolerance = tolerance
+
+    def finditer(self, text: str):
+        lines = text.split("\n")
+        offsets = [0]
+        for line in lines:
+            offsets.append(offsets[-1] + len(line) + 1)
+
+        for row_index, line in enumerate(lines):
+            for heading in self._label.finditer(line):
+                column = heading.start()
+                for below in range(row_index + 1, min(row_index + 1 + self._max_rows_below, len(lines))):
+                    aligned = next(
+                        (
+                            cell
+                            for cell in self._CELL.finditer(lines[below])
+                            if abs(cell.start() - column) <= self._tolerance
+                        ),
+                        None,
+                    )
+                    if aligned is None:
+                        continue
+                    if self._value.fullmatch(aligned.group(0)):
+                        yield _Found(
+                            text,
+                            start=offsets[row_index] + heading.start(),
+                            value_start=offsets[below] + aligned.start(),
+                            end=offsets[below] + aligned.end(),
+                            value=aligned.group(0),
+                            explicit=True,
+                        )
+                    break
+
+
+_NUMBER_WORDS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+    "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+    "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+    "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+    "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_SCALE_WORDS = {
+    "thousand": 1_000, "lakh": 100_000, "lakhs": 100_000, "lac": 100_000, "lacs": 100_000,
+    "million": 1_000_000, "crore": 10_000_000, "crores": 10_000_000,
+}
+_CONNECTOR_WORDS = {"and", "rupees", "rupee"}
+_WORD_RUN = "|".join([*_NUMBER_WORDS, *_SCALE_WORDS, *_CONNECTOR_WORDS, "hundred", "paise"])
+
+
+def _parse_number_words(tokens: list[str]) -> int | None:
+    total = current = 0
+    found = False
+    for token in tokens:
+        if token in _CONNECTOR_WORDS:
+            continue
+        if token in _NUMBER_WORDS:
+            current += _NUMBER_WORDS[token]
+        elif token == "hundred":
+            current = (current or 1) * 100
+        elif token in _SCALE_WORDS:
+            total += (current or 1) * _SCALE_WORDS[token]
+            current = 0
+        else:
+            return None
+        found = True
+    return total + current if found else None
+
+
+def words_to_number(words: str) -> int | float | None:
+    """Parse an Indian-style amount in words, e.g. "Thirty Three Lakh
+    Thirty Two Thousand ... Five" or "... Rupees and Fifty Paise"."""
+    tokens = re.findall(r"[a-z]+", words.lower())
+    paise = 0
+    if "paise" in tokens:
+        before = tokens[: tokens.index("paise")]
+        if "and" in before:
+            cut = len(before) - 1 - before[::-1].index("and")
+            tokens, paise_tokens = before[:cut], before[cut + 1:]
+        else:
+            tokens, paise_tokens = [], before
+        paise = _parse_number_words(paise_tokens) or 0
+    rupees = _parse_number_words(tokens) if tokens else 0
+    if rupees is None or (not tokens and not paise):
+        return None
+    return rupees + paise / 100 if paise else rupees
+
+
+class _AmountInWords:
+    """The grand total as written in words, e.g. "Amount Chargeable (in
+    words) INR Thirty Three Lakh ... Only". An independent statement of the
+    total that can't be confused with a subtotal, a quantity total or the
+    tax line ("Tax Amount (in words)" is excluded)."""
+
+    _LABEL = re.compile(
+        r"(?<![A-Za-z])(?<!tax )(?:amount\s*chargeable|total\s*amount|amount|rupees)\s*\(?\s*in\s*words\s*\)?",
+        re.IGNORECASE,
+    )
+    _WORDS = re.compile(rf"((?:\b(?:{_WORD_RUN})\b[\s,\-]*)+?)\s*only\b", re.IGNORECASE)
+
+    def finditer(self, text: str):
+        for label in self._LABEL.finditer(text):
+            window_start = label.end()
+            words = self._WORDS.search(text, window_start, window_start + 300)
+            if words is None:
+                continue
+            value = words_to_number(words.group(1))
+            if value is None:
+                continue
+            yield _Found(
+                text,
+                start=label.start(),
+                value_start=words.start(1),
+                end=words.end(),
+                value=str(value),
+                explicit=True,
+            )
 
 
 _INVOICE_NO_LABEL = r"(?:tax\s*)?invoice\s*(?:number|no\.?|#|num)|inv\.?\s*(?:number|no\.?|#)|document\s*(?:number|no\.?)"
@@ -99,13 +261,23 @@ _VEHICLE_LABEL = (
     r"|truck\s*(?:number|no\.?)|lorry\s*(?:number|no\.?)"
 )
 _GSTIN_LABEL = (
-    r"gstin|gst\s*(?:no\.?|number|reg(?:istration)?\s*(?:no\.?|number)?)?"
+    r"gstin(?:\s*/\s*uin)?|gst\s*(?:no\.?|number|reg(?:istration)?\s*(?:no\.?|number)?)?"
 )
 _SUPPLIER_PARTY_WORD = r"supplier|seller|vendor|consignor|sold\s*by"
 
 # Same-line compound label, e.g. "Supplier GSTIN: 27ABCDE1234F1Z5".
 _SUPPLIER_GSTIN_COMPOUND = _labelled(
     rf"(?:{_SUPPLIER_PARTY_WORD})\s*(?:{_GSTIN_LABEL})", _GSTIN
+)
+
+# E-way bills print the invoice they cover as a document reference with its
+# type prefixed: "Doc No. : Tax Invoice - STS/25-26/8". Capture the number.
+_DOC_REFERENCE_NUMBER = re.compile(
+    r"(?<![A-Za-z0-9])doc(?:ument)?\.?\s*(?:number|no\.?)"
+    r"[ \t]*[:\-#–]+[ \t]*"
+    r"(?:(?:tax\s*)?invoice|bill\s*of\s*supply|delivery\s*challan|challan)[ \t]*[-–:]?[ \t]*"
+    rf"({_IDENT})",
+    re.IGNORECASE,
 )
 
 # Stacked layout, e.g. "Supplier: Acme Ltd\nGSTIN: 27ABCDE1234F1Z5" - the party
@@ -119,7 +291,14 @@ _SUPPLIER_GSTIN_STACKED = re.compile(
 )
 
 _INVOICE_SPECS: tuple[FieldSpec, ...] = (
-    FieldSpec("invoice_number", ValueKind.IDENTIFIER, (_labelled(_INVOICE_NO_LABEL, _IDENT),)),
+    FieldSpec(
+        "invoice_number",
+        ValueKind.IDENTIFIER,
+        (
+            _BelowHeading(r"invoice\s*(?:no\.?|number)", _IDENT),
+            _labelled(_INVOICE_NO_LABEL, _IDENT),
+        ),
+    ),
     FieldSpec(
         "invoice_date",
         ValueKind.DATE,
@@ -128,7 +307,14 @@ _INVOICE_SPECS: tuple[FieldSpec, ...] = (
             _labelled(r"date", _DATE),
         ),
     ),
-    FieldSpec("po_number", ValueKind.IDENTIFIER, (_labelled(_PO_LABEL, _IDENT),)),
+    FieldSpec(
+        "po_number",
+        ValueKind.IDENTIFIER,
+        (
+            _BelowHeading(r"buyer'?s\s*order\s*(?:no\.?|number)|p\.?\s*o\.?\s*(?:no\.?|number)", _IDENT),
+            _labelled(_PO_LABEL, _IDENT),
+        ),
+    ),
     FieldSpec(
         "supplier_name",
         ValueKind.TEXT,
@@ -166,6 +352,7 @@ _INVOICE_SPECS: tuple[FieldSpec, ...] = (
         "invoice_amount",
         ValueKind.AMOUNT,
         (
+            _AmountInWords(),
             _labelled(
                 r"invoice\s*(?:amount|value)|total\s*invoice\s*(?:amount|value)|grand\s*total"
                 r"|total\s*amount|amount\s*payable|net\s*amount|total\s*value",
@@ -189,7 +376,11 @@ _EWAY_SPECS: tuple[FieldSpec, ...] = (
             ),
         ),
     ),
-    FieldSpec("invoice_number", ValueKind.IDENTIFIER, (_labelled(_INVOICE_NO_LABEL, _IDENT),)),
+    FieldSpec(
+        "invoice_number",
+        ValueKind.IDENTIFIER,
+        (_DOC_REFERENCE_NUMBER, _labelled(_INVOICE_NO_LABEL, _IDENT)),
+    ),
     FieldSpec(
         "vehicle_number",
         ValueKind.VEHICLE,
@@ -199,7 +390,8 @@ _EWAY_SPECS: tuple[FieldSpec, ...] = (
         "supplier",
         ValueKind.TEXT,
         (
-            _labelled(r"supplier\s*(?:name)?|consignor|generated\s*by|seller\s*(?:name)?", _TEXT),
+            # Not "Generated By": on e-way bills that line holds a GSTIN.
+            _labelled(r"supplier\s*(?:name)?|consignor|seller\s*(?:name)?", _TEXT),
             _labelled(r"from", _TEXT),
         ),
     ),
@@ -248,9 +440,47 @@ _GRN_SPECS: tuple[FieldSpec, ...] = (
         ),
     ),
     FieldSpec(
+        "received_weight",
+        ValueKind.QUANTITY,
+        (
+            _labelled(
+                r"(?:actual\s*)?weight\s*(?:received|recd\.?)|received\s*weight|net\s*(?:wt\.?|weight)",
+                _QTY,
+            ),
+        ),
+    ),
+    FieldSpec(
         "vehicle_number",
         ValueKind.VEHICLE,
         (_labelled(_VEHICLE_LABEL, _VEHICLE), _labelled(_VEHICLE_LABEL, _IDENT)),
+    ),
+)
+
+_WEIGHBRIDGE_SPECS: tuple[FieldSpec, ...] = (
+    FieldSpec(
+        "slip_number",
+        ValueKind.IDENTIFIER,
+        (
+            _labelled(
+                r"rst\s*(?:no\.?|number)|(?:weighment\s*)?slip\s*(?:no\.?|number)"
+                r"|ticket\s*(?:no\.?|number)|weighment\s*(?:no\.?|number)|serial\s*(?:no\.?|number)",
+                _IDENT,
+            ),
+        ),
+    ),
+    FieldSpec(
+        "vehicle_number",
+        ValueKind.VEHICLE,
+        (_labelled(_VEHICLE_LABEL, _VEHICLE), _labelled(_VEHICLE_LABEL, _IDENT)),
+    ),
+    FieldSpec("material", ValueKind.TEXT, (_labelled(r"material|commodity|product", _TEXT),)),
+    FieldSpec("gross_weight", ValueKind.QUANTITY, (_labelled(r"gross\s*(?:wt\.?|weight)", _QTY),)),
+    FieldSpec("tare_weight", ValueKind.QUANTITY, (_labelled(r"tare\s*(?:wt\.?|weight)", _QTY),)),
+    FieldSpec("net_weight", ValueKind.QUANTITY, (_labelled(r"net\s*(?:wt\.?|weight)", _QTY),)),
+    FieldSpec(
+        "weighment_date",
+        ValueKind.DATE,
+        (_labelled(r"(?:weighment\s*)?date|dated", _DATE),),
     ),
 )
 
@@ -258,6 +488,7 @@ FIELD_SPECS: dict[DocumentType, tuple[FieldSpec, ...]] = {
     DocumentType.INVOICE: _INVOICE_SPECS,
     DocumentType.EWAY_BILL: _EWAY_SPECS,
     DocumentType.GRN: _GRN_SPECS,
+    DocumentType.WEIGHBRIDGE: _WEIGHBRIDGE_SPECS,
 }
 
 
@@ -286,7 +517,8 @@ def _is_acceptable(kind: ValueKind, value: str) -> bool:
     if len(value) < 2 or _is_placeholder(value):
         return False
     if kind is ValueKind.TEXT:
-        return not _LOOKS_LIKE_LABEL.match(value)
+        # A GSTIN under a name label is the party's registration, not its name.
+        return not _LOOKS_LIKE_LABEL.match(value) and not looks_like_gstin(value)
     return not is_identifier_stopword(value)
 
 
@@ -294,9 +526,15 @@ def extract_candidates(spec: FieldSpec, text: str) -> list[RuleCandidate]:
     """Find candidate values for a field, most specific pattern first.
 
     Patterns are tried in order and the first one that matches wins, so a
-    precise label is never diluted by a broader fallback label.
+    precise label is never diluted by a broader fallback label. Among the
+    label patterns, only the primary (most specific) one can make a match
+    explicit: a generic fallback like "From : X" is as likely a place as a
+    party name. Structural patterns (_BelowHeading, _AmountInWords) decide
+    explicitness themselves and don't demote the label patterns after them.
     """
+    label_pattern_index = 0
     for pattern in spec.patterns:
+        structural = not isinstance(pattern, re.Pattern)
         candidates: list[RuleCandidate] = []
         seen: set[str] = set()
         for match in pattern.finditer(text):
@@ -307,15 +545,25 @@ def extract_candidates(spec: FieldSpec, text: str) -> list[RuleCandidate]:
             if key in seen:
                 continue
             seen.add(key)
+            if structural:
+                explicit = match.explicit
+            else:
+                label_and_separator = text[match.start(0):match.start(1)]
+                explicit = label_pattern_index == 0 and bool(
+                    _EXPLICIT_SEPARATOR.search(label_and_separator)
+                )
             candidates.append(
                 RuleCandidate(
                     value=value,
                     source_text=collapse_whitespace(match.group(0)),
                     unreadable=looks_unreadable(value),
+                    explicit=explicit,
                 )
             )
         if candidates:
             return candidates
+        if not structural:
+            label_pattern_index += 1
     return []
 
 

@@ -46,11 +46,21 @@ class Document(Base):
     raw_ocr_text = Column(Text)
     ocr_confidence = Column(Float)
 
-    # Which OCR/extraction path produced this document's fields, e.g.
-    # "ocr_text+gemini" (confident path) or "gemini_vision" (low-confidence /
-    # handwritten fallback). Provenance for the review UI and for a future
+    # JSON list aligned 1:1 with raw_ocr_text: each character's OCR
+    # confidence, null for layout whitespace. Kept with the document so the
+    # review UI can show exactly which characters were doubtful, and as
+    # character-level training signal later.
+    ocr_char_confidences = Column(Text)
+    # Share of the text read from low-confidence lines - the router's
+    # "is this handwritten?" signal (see backend/main.py:ocr_is_unreliable).
+    ocr_low_confidence_ratio = Column(Float)
+
+    # Which path and model produced this document's fields, e.g.
+    # "ocr_text+openai/gpt-oss-20b" (OCR text read by an LLM),
+    # "vision+gemini-3.8-flash" (handwritten / low-confidence fallback) or
+    # "ocr_text_rules_only". Provenance for the review UI and a future
     # training-data export, not used in any extraction logic itself.
-    source_engine = Column(String(50))
+    source_engine = Column(String(100))
 
     status = Column(String(30), default="processing")
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -72,6 +82,13 @@ class Document(Base):
         cascade="all, delete-orphan"
     )
 
+    line_items = relationship(
+        "LineItem",
+        back_populates="document",
+        cascade="all, delete-orphan",
+        order_by="LineItem.position"
+    )
+
 
 class DocumentField(Base):
     __tablename__ = "document_fields"
@@ -90,6 +107,24 @@ class DocumentField(Base):
 
     unit = Column(String(30))
     currency = Column(String(10))
+
+    # "key": one of the fixed per-type fields validation relies on (null on
+    # rows from before this column existed). "printed": any other label/value
+    # printed on the document, kept in the document's own layout - its
+    # section heading, printed label and reading-order position - with
+    # field_name "printed.{position}" so corrections work the same way.
+    kind = Column(String(10), default="key")
+    section = Column(Text)
+    label = Column(Text)
+    position = Column(Integer)
+
+    # How well OCR read this value: mean and weakest character confidence
+    # over the span of raw_ocr_text it was read from. Null when the value
+    # isn't in the OCR text (e.g. read from the image by the vision path).
+    ocr_confidence = Column(Float)
+    ocr_min_char_confidence = Column(Float)
+    ocr_span_start = Column(Integer)
+    ocr_span_end = Column(Integer)
 
     document = relationship(
         "Document",
@@ -153,6 +188,55 @@ class Correction(Base):
         "Document",
         back_populates="corrections"
     )
+
+
+class LineItem(Base):
+    """One row of a document's goods / items table, values as printed."""
+
+    __tablename__ = "line_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    document_id = Column(
+        Integer,
+        ForeignKey("documents.id"),
+        nullable=False,
+        index=True
+    )
+
+    position = Column(Integer, nullable=False)
+
+    description = Column(Text)
+    hsn_code = Column(String(20))
+    quantity = Column(String(50))
+    unit = Column(String(30))
+    rate = Column(String(50))
+    amount = Column(String(50))
+
+    confidence = Column(Float)
+
+    # OCR confidence of the description as read (see ocr_confidence.py).
+    ocr_confidence = Column(Float)
+    ocr_min_char_confidence = Column(Float)
+    ocr_span_start = Column(Integer)
+    ocr_span_end = Column(Integer)
+
+    document = relationship(
+        "Document",
+        back_populates="line_items"
+    )
+
+
+class HsnCode(Base):
+    """The official GST HSN (goods) / SAC (services) directory, imported
+    from datasets/hsn/HSN_SAC.xlsx by backend/hsn.py."""
+
+    __tablename__ = "hsn_codes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String(10), nullable=False, unique=True, index=True)
+    description = Column(Text, nullable=False)
+    kind = Column(String(3), nullable=False)
 
 
 class MasterValue(Base):

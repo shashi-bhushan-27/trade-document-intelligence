@@ -34,7 +34,7 @@ export default function DocumentPreview({
 
       <div className="section-description">
         Compare the source scan against the
-        extracted fields on the right.
+        extracted fields beside it.
       </div>
 
 

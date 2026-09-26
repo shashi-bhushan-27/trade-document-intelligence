@@ -1,0 +1,43 @@
+name,hsn_code,aliases
+Maize,1005,corn|makka|makki|makai
+Wheat,1001,gehun|gehu
+Paddy,100610,dhan|rice in the husk
+Rice,1006,chawal
+Jowar (sorghum),1007,jowar|jawar|sorghum
+Bajra (pearl millet),10082920,bajra|pearl millet
+Barley,1003,jau
+Bengal gram (desi chana),07132020,chana|chickpea|gram
+Kabuli chana,07132010,kabuli
+Tur (pigeon pea),071360,tur|toor|arhar|pigeon pea
+Urad (black gram),07133110,urad|black gram
+Moong (green gram),07133190,moong|mung|green gram
+Masoor (lentil),071340,masoor|lentil
+Guar seed,07133910,guar|gwar
+Soybean,1201,soya|soyabean|soya bean
+Crude soybean oil,15071000,soya oil|soyabean oil|crude soya oil
+Soybean meal (DOC),2304,soya doc|soymeal|de-oiled cake
+Groundnut,1202,peanut|moongphali|mungfali
+Groundnut oil,1508,peanut oil
+Mustard seed,120750,sarson|rai|mustard
+Mustard oil,15149120,sarson oil|kachi ghani
+Rapeseed,1205,rape seed|colza|toria
+Cotton,5201,kapas|raw cotton
+Cotton seed,120720,binola|cottonseed
+Cotton seed oil cake,230610,cottonseed cake|khal
+Sunflower seed,1206,surajmukhi
+Sesame seed,120740,til|sesamum|gingelly
+Castor seed,120730,arandi|castor
+Turmeric,091030,haldi
+Cumin seed,090930,jeera|jira|cumin
+Coriander seed,090920,dhania|coriander
+Dried chilli,090421,mirchi|red chilli|chilli
+Black pepper,090411,kali mirch|pepper
+Onion,0703,pyaz|kanda
+Potato,0701,aloo
+Sugar,1701,cheeni|chini
+Jaggery,17011310,gur
+Cashew nut (shelled),080132,kaju|cashew
+Arecanut,080280,supari|areca
+Coffee,0901,
+Tea,0902,chai
+Milk,0401,doodh

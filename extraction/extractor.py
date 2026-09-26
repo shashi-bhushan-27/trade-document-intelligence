@@ -21,6 +21,11 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from extraction import prompts
+from extraction.document_content import (
+    TEXT_PATH_CONFIDENCE_CAP,
+    resolve_line_items,
+    resolve_printed_fields,
+)
 from extraction.confidence import (
     UNREADABLE_CONFIDENCE,
     UNSUPPORTED_CONFIDENCE,
@@ -29,7 +34,13 @@ from extraction.confidence import (
     score_field,
 )
 from extraction.field_rules import FieldSpec, RuleCandidate, extract_candidates, is_supported_by_text, specs_for
-from extraction.llm import LLMClient, LLMError, build_client_from_env, sanitize_error
+from extraction.llm import (
+    LLMClient,
+    LLMError,
+    build_client_from_env,
+    build_printed_fields_client_from_env,
+    sanitize_error,
+)
 from extraction.ocr_adapter import (
     OCRInputError,
     coerce_document_type,
@@ -45,7 +56,7 @@ from extraction.schemas import (
     field_names_for,
     model_for,
 )
-from extraction.validation import comparison_key, validate
+from extraction.validation import ValueKind, comparison_key, validate
 
 logger = logging.getLogger(__name__)
 
@@ -74,13 +85,27 @@ class DocumentExtractor:
         llm_client: Provider client to use. When omitted, one is built from the
             environment; if none can be built, extraction runs on rules only.
         use_llm: Set to ``False`` to run deterministic extraction exclusively.
+        printed_fields_client: A second client asked only for the printed
+            fields (see llm.build_printed_fields_client_from_env). Built from
+            the environment when llm_client is also omitted; when it's absent
+            or its answer is unusable, the main call's list is kept.
     """
 
-    def __init__(self, llm_client: LLMClient | None = None, *, use_llm: bool = True) -> None:
+    def __init__(
+        self,
+        llm_client: LLMClient | None = None,
+        *,
+        use_llm: bool = True,
+        printed_fields_client: LLMClient | None = None,
+    ) -> None:
         if llm_client is not None:
             self._llm_client: LLMClient | None = llm_client
+            self._printed_fields_client = printed_fields_client
         else:
             self._llm_client = build_client_from_env() if use_llm else None
+            self._printed_fields_client = printed_fields_client or (
+                build_printed_fields_client_from_env() if use_llm else None
+            )
 
     def extract(
         self, ocr_payload: Any, document_type: DocumentType | str | None = None
@@ -125,11 +150,17 @@ class DocumentExtractor:
             )
 
         warnings: list[str] = []
-        model_fields = self._model_extract(resolved_type, ocr, warnings)
+        payload = self._model_extract(resolved_type, ocr, warnings)
+        model_fields = _coerce_model_fields(payload, field_names_for(resolved_type))
         fields = {
             spec.name: self._resolve_field(spec, ocr, model_fields.get(spec.name))
             for spec in specs_for(resolved_type)
         }
+
+        llm_model = getattr(self._llm_client, "last_model", None) if payload else None
+        printed_fields = self._listed_printed_fields(resolved_type, ocr, llm_model) or resolve_printed_fields(
+            payload.get(prompts.PRINTED_FIELDS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
+        )
 
         document_model = model_for(resolved_type)(**fields)
         return ExtractionResult.from_document_model(
@@ -138,6 +169,11 @@ class DocumentExtractor:
             document_id=ocr.document_id,
             document_type_confidence=type_confidence,
             warnings=warnings,
+            llm_model=llm_model,
+            printed_fields=printed_fields,
+            line_items=resolve_line_items(
+                payload.get(prompts.LINE_ITEMS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
+            ),
         )
 
     def _resolve_document_type(
@@ -160,8 +196,9 @@ class DocumentExtractor:
 
     def _model_extract(
         self, document_type: DocumentType, ocr: OCRDocument, warnings: list[str]
-    ) -> dict[str, ModelGuess]:
-        """Run model extraction, degrading to rules only on any failure."""
+    ) -> Mapping[str, Any]:
+        """Run model extraction and return its raw answer (empty on any
+        failure, which degrades extraction to rules only)."""
         if self._llm_client is None:
             warnings.extend([WARNING_MODEL_UNAVAILABLE, WARNING_RULES_ONLY])
             return {}
@@ -185,7 +222,35 @@ class DocumentExtractor:
             warnings.extend([WARNING_MODEL_FAILED, WARNING_RULES_ONLY])
             return {}
 
-        return _coerce_model_fields(payload, field_names_for(document_type))
+        return payload
+
+    def _listed_printed_fields(
+        self, document_type: DocumentType, ocr: OCRDocument, main_model: str | None
+    ) -> list:
+        """Every printed field, from the separate listing call - or [] to keep
+        the main call's list (no second client, the main answer already came
+        from the same provider, or the listing failed)."""
+        client = self._printed_fields_client
+        if client is None:
+            return []
+        if main_model and main_model.startswith("gemini"):
+            return []  # the main chain fell back to Gemini: same answer again
+        try:
+            answer = client.complete_json(
+                prompts.build_printed_fields_messages(document_type, ocr.text),
+                prompts.build_printed_fields_schema(),
+                "printed_fields",
+            )
+        except Exception as error:
+            logger.warning(
+                "printed-fields listing failed for %s (%s); keeping the main list",
+                ocr.document_id,
+                sanitize_error(error),
+            )
+            return []
+        return resolve_printed_fields(
+            answer.get(prompts.PRINTED_FIELDS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
+        )
 
     def _resolve_field(
         self, spec: FieldSpec, ocr: OCRDocument, guess: ModelGuess | None
@@ -193,6 +258,11 @@ class DocumentExtractor:
         """Reconcile rule and model evidence for one field into a final answer."""
         candidates = extract_candidates(spec, ocr.text)
         readable = [candidate for candidate in candidates if not candidate.unreadable]
+        only_unreadable = bool(candidates) and not readable
+        if guess is not None and guess.value is None:
+            # The model read the document and found no value; only an
+            # explicit "Label: value" match is strong enough to overrule it.
+            readable = [candidate for candidate in readable if candidate.explicit]
 
         model_value = guess.value if guess else None
         model_supported = bool(model_value) and is_supported_by_text(
@@ -201,13 +271,13 @@ class DocumentExtractor:
         if model_value and not model_supported:
             logger.info("discarded unsupported model value for field %s", spec.name)
 
-        selection = _select_value(readable, model_value if model_supported else None)
+        selection = _select_value(readable, model_value if model_supported else None, spec.kind)
         if selection is None:
             return _empty_field(
-                unreadable=bool(candidates) and not readable,
+                unreadable=only_unreadable,
                 unsupported=bool(model_value) and not model_supported,
                 model_reason=guess.reason if guess else None,
-                source_text=candidates[0].source_text if candidates and not readable else None,
+                source_text=candidates[0].source_text if only_unreadable else None,
             )
 
         raw_value, source_text, source, conflicting = selection
@@ -241,16 +311,28 @@ class DocumentExtractor:
 
 
 def _select_value(
-    readable: list[RuleCandidate], model_value: str | None
+    readable: list[RuleCandidate], model_value: str | None, kind: ValueKind
 ) -> tuple[str, str | None, EvidenceSource, bool] | None:
-    """Choose the value to report and record where the evidence came from."""
+    """Choose the value to report and record where the evidence came from.
+
+    When the rules and the model disagree, an explicit "Label: value" rule
+    match wins - the document states the value, so the model has likely
+    confused two similar fields (ordered vs received quantity). A rule
+    value that was merely adjacent to its label is weaker than the model's
+    grounded reading: on table layouts that adjacency usually picks up the
+    next column's header ("Invoice No.   e-Way Bill No."), which is noise
+    rather than evidence, so it neither wins nor counts as a conflict.
+    """
     conflicting = len(readable) > 1
 
     if readable and model_value:
-        matched = _matching_candidate(readable, model_value)
+        matched = _matching_candidate(readable, model_value, kind)
         if matched is not None:
             return matched.value, matched.source_text, EvidenceSource.RULE_AND_MODEL, conflicting
-        return readable[0].value, readable[0].source_text, EvidenceSource.RULE, True
+        explicit = [candidate for candidate in readable if candidate.explicit]
+        if explicit:
+            return explicit[0].value, explicit[0].source_text, EvidenceSource.RULE, True
+        return model_value, None, EvidenceSource.MODEL, False
 
     if readable:
         return readable[0].value, readable[0].source_text, EvidenceSource.RULE, conflicting
@@ -261,13 +343,34 @@ def _select_value(
     return None
 
 
+_NORMALIZED_KINDS = frozenset(
+    {
+        ValueKind.DATE,
+        ValueKind.QUANTITY,
+        ValueKind.AMOUNT,
+        ValueKind.VEHICLE,
+        ValueKind.EWAY_NUMBER,
+        ValueKind.GSTIN,
+    }
+)
+
+
+def _same_value(kind: ValueKind, first: str, second: str) -> bool:
+    """Whether two readings are the same value: "5,10,000.00" and "510000",
+    or "10/09/2026" and "2026-09-10", agree once normalized."""
+    if kind in _NORMALIZED_KINDS:
+        a, b = validate(kind, first), validate(kind, second)
+        if a.format_valid and b.format_valid:
+            return a.value == b.value
+    return comparison_key(first) == comparison_key(second)
+
+
 def _matching_candidate(
-    candidates: list[RuleCandidate], model_value: str
+    candidates: list[RuleCandidate], model_value: str, kind: ValueKind
 ) -> RuleCandidate | None:
     """Return the rule candidate the model agrees with, if any."""
-    key = comparison_key(model_value)
     for candidate in candidates:
-        if comparison_key(candidate.value) == key:
+        if _same_value(kind, candidate.value, model_value):
             return candidate
     return None
 

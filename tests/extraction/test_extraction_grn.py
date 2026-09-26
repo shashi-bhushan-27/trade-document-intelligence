@@ -11,6 +11,7 @@ EXPECTED_GRN = {
     "po_number": "PO-88214",
     "item": "Hot Rolled Steel Coils 3mm",
     "received_quantity": 118,
+    "received_weight": 5900,
     "vehicle_number": "MH12AB1234",
 }
 

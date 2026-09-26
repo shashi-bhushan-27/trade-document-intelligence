@@ -182,6 +182,11 @@ def normalize_gstin(value: str) -> str:
     return re.sub(r"[\s\-]", "", str(value)).upper()
 
 
+def looks_like_gstin(value: str) -> bool:
+    """Format-only check (no check digit) - is this shaped like a GSTIN?"""
+    return bool(_GSTIN_PATTERN.match(normalize_gstin(value)))
+
+
 def _gstin_check_digit(body: str) -> str:
     """Compute the 15th (check) character for the first 14 GSTIN characters.
 

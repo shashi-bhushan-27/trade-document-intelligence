@@ -18,11 +18,13 @@ from extraction.extractor import (
 )
 from extraction.gemini import GeminiConfig, GeminiExtractionClient
 from extraction.llm import (
+    FallbackLLMClient,
     LLMRequestError,
     LLMResponseError,
     build_client_from_env,
     sanitize_error,
 )
+from extraction.openai_compatible import OpenAICompatibleConfig, OpenAICompatibleExtractionClient
 from extraction.prompts import (
     MAX_OCR_CHARS,
     SYSTEM_PROMPT,
@@ -45,10 +47,17 @@ def test_response_schema_requires_every_field(document_type):
     schema = build_response_schema(document_type)
 
     assert schema["additionalProperties"] is False
-    assert tuple(schema["required"]) == field_names_for(document_type)
-    for field_schema in schema["properties"].values():
+    assert tuple(schema["required"]) == (*field_names_for(document_type), "printed_fields", "line_items")
+    for name in field_names_for(document_type):
+        field_schema = schema["properties"][name]
         assert field_schema["required"] == ["value", "confidence", "reason"]
         assert field_schema["properties"]["value"]["type"] == ["string", "null"]
+
+    # Strict-mode decoders need every object closed and fully required.
+    for name in ("printed_fields", "line_items"):
+        item_schema = schema["properties"][name]["items"]
+        assert item_schema["additionalProperties"] is False
+        assert set(item_schema["required"]) == set(item_schema["properties"])
 
 
 @pytest.mark.parametrize("document_type", list(DocumentType))
@@ -281,6 +290,81 @@ def test_client_requests_structured_output():
     assert config["temperature"] == 0.0
     assert config["response_mime_type"] == "application/json"
     assert config["response_json_schema"] == build_response_schema(DocumentType.INVOICE)
+    assert config["automatic_function_calling"] == {"disable": True}
+
+
+class PerModelModels:
+    """Fake genai models API whose outcome depends on the requested model."""
+
+    def __init__(self, outcomes):
+        self.outcomes = outcomes
+        self.called_models = []
+
+    def generate_content(self, **kwargs):
+        model = kwargs["model"]
+        self.called_models.append(model)
+        outcome = self.outcomes[model]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return type("Response", (), {"text": outcome})
+
+
+def _overloaded():
+    from google.genai import errors
+
+    return errors.ServerError(503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}})
+
+
+def _bad_request():
+    from google.genai import errors
+
+    return errors.ClientError(400, {"error": {"code": 400, "message": "bad schema", "status": "INVALID_ARGUMENT"}})
+
+
+def _per_model_client(outcomes, fallback_model="lite-model"):
+    models = PerModelModels(outcomes)
+    config = GeminiConfig(api_key="test-key", model="main-model", fallback_model=fallback_model)
+    return GeminiExtractionClient(config=config, client=FakeGenAIClient(models)), models
+
+
+def test_overloaded_primary_model_falls_back():
+    client, models = _per_model_client(
+        {"main-model": _overloaded(), "lite-model": json.dumps({"invoice_number": {"value": "INV-1"}})}
+    )
+
+    payload = client.complete_json([{"role": "user", "content": "hi"}], {}, "invoice_extraction")
+
+    assert payload == {"invoice_number": {"value": "INV-1"}}
+    assert models.called_models == ["main-model", "lite-model"]
+
+
+def test_bad_request_does_not_fall_back():
+    client, models = _per_model_client({"main-model": _bad_request(), "lite-model": "{}"})
+
+    with pytest.raises(LLMRequestError):
+        client.complete_json([], {}, "invoice_extraction")
+    assert models.called_models == ["main-model"]
+
+
+def test_fallback_can_be_disabled():
+    client, models = _per_model_client({"main-model": _overloaded()}, fallback_model=None)
+
+    with pytest.raises(LLMRequestError, match="ServerError 503"):
+        client.complete_json([], {}, "invoice_extraction")
+    assert models.called_models == ["main-model"]
+
+
+def test_timeout_and_retries_reach_the_sdk(monkeypatch):
+    import google.genai as genai
+
+    captured = {}
+    monkeypatch.setattr(genai, "Client", lambda **kwargs: captured.update(kwargs) or object())
+
+    GeminiExtractionClient(GeminiConfig(api_key="test-key", timeout=12.5, max_retries=3))
+
+    http_options = captured["http_options"]
+    assert http_options.timeout == 12500
+    assert http_options.retry_options.attempts == 4
 
 
 @pytest.mark.parametrize("content", ["", "   ", None])
@@ -318,17 +402,189 @@ def test_config_is_read_from_the_environment():
     config = GeminiConfig.from_env(
         {
             "GEMINI_API_KEY": "test-key",
-            "EXTRACTION_LLM_MODEL": "custom-model",
+            "GEMINI_MODEL": "custom-model",
+            "GEMINI_VISION_MODEL": "custom-vision-model",
             "EXTRACTION_LLM_TIMEOUT": "12.5",
             "EXTRACTION_LLM_MAX_RETRIES": "5",
         }
     )
 
     assert config.model == "custom-model"
+    assert config.vision_model == "custom-vision-model"
     assert config.timeout == 12.5
     assert config.max_retries == 5
+    assert config.fallback_model == "gemini-flash-lite-latest"
+
+    disabled = GeminiConfig.from_env({"GEMINI_API_KEY": "k", "GEMINI_FALLBACK_MODEL": ""})
+    assert disabled.fallback_model is None
 
 
 def test_no_client_is_built_without_credentials():
     assert build_client_from_env({}) is None
     assert build_client_from_env({"EXTRACTION_LLM_ENABLED": "false"}) is None
+
+
+# --- OpenAI-compatible (Groq) provider ---------------------------------------------
+
+
+class FakeChatCompletions:
+    """Fake OpenAI chat.completions whose outcome depends on the requested model."""
+
+    def __init__(self, outcomes):
+        self.outcomes = outcomes
+        self.requests = []
+
+    def create(self, **kwargs):
+        self.requests.append(kwargs)
+        outcome = self.outcomes[kwargs["model"]]
+        if isinstance(outcome, list):  # one outcome per call, in order
+            outcome = outcome.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        message = type("Message", (), {"content": outcome})
+        choice = type("Choice", (), {"message": message})
+        return type("Response", (), {"choices": [choice], "model": kwargs["model"]})
+
+
+class FakeOpenAIClient:
+    def __init__(self, completions):
+        self.chat = type("Chat", (), {"completions": completions})
+
+
+class StatusError(Exception):
+    def __init__(self, status_code, code=None):
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+        self.body = {"error": {"code": code}} if code else None
+
+
+def _schema_failure():
+    # Groq's answer to output that doesn't match the requested schema.
+    return StatusError(400, code="json_validate_failed")
+
+
+def _groq_client(outcomes, **config):
+    completions = FakeChatCompletions(outcomes)
+    settings = {"api_key": "test-key", "model": "small-model", "fallback_model": "big-model", **config}
+    return OpenAICompatibleExtractionClient(OpenAICompatibleConfig(**settings), FakeOpenAIClient(completions)), completions
+
+
+def test_groq_client_requests_strict_schema_output():
+    client, completions = _groq_client({"small-model": json.dumps({"invoice_number": {"value": "INV-1"}})})
+
+    payload = client.complete_json(
+        [{"role": "user", "content": "hi"}], build_response_schema(DocumentType.INVOICE), "invoice_extraction"
+    )
+
+    assert payload == {"invoice_number": {"value": "INV-1"}}
+    request = completions.requests[0]
+    assert request["model"] == "small-model"
+    assert request["reasoning_effort"] == "low"
+    assert request["response_format"]["json_schema"]["strict"] is True
+    assert request["response_format"]["json_schema"]["name"] == "invoice_extraction"
+    assert client.last_model == "small-model"
+
+
+def test_groq_client_omits_reasoning_effort_when_disabled():
+    client, completions = _groq_client({"small-model": "{}"}, reasoning_effort=None)
+
+    client.complete_json([], {}, "invoice_extraction")
+
+    assert "reasoning_effort" not in completions.requests[0]
+
+
+def test_rate_limited_groq_model_falls_back_to_the_larger_one():
+    client, completions = _groq_client({"small-model": StatusError(429), "big-model": "{}"})
+
+    client.complete_json([], {}, "invoice_extraction")
+
+    assert [request["model"] for request in completions.requests] == ["small-model", "big-model"]
+    assert client.last_model == "big-model"
+
+
+def test_groq_bad_request_does_not_fall_back():
+    client, completions = _groq_client({"small-model": StatusError(400), "big-model": "{}"})
+
+    with pytest.raises(LLMRequestError, match="StatusError 400"):
+        client.complete_json([], {}, "invoice_extraction")
+    assert len(completions.requests) == 1
+
+
+def test_answer_failing_the_schema_check_is_asked_for_again():
+    client, completions = _groq_client({"small-model": [_schema_failure(), '{"ok": 1}'], "big-model": "{}"})
+
+    assert client.complete_json([], {}, "invoice_extraction") == {"ok": 1}
+    assert [request["model"] for request in completions.requests] == ["small-model", "small-model"]
+
+
+def test_repeated_schema_failures_fall_back_to_the_other_model():
+    client, completions = _groq_client(
+        {"small-model": [_schema_failure(), _schema_failure()], "big-model": '{"ok": 2}'}
+    )
+
+    assert client.complete_json([], {}, "invoice_extraction") == {"ok": 2}
+    assert [request["model"] for request in completions.requests] == ["small-model", "small-model", "big-model"]
+
+
+def test_schema_failures_on_the_last_model_are_raised():
+    client, completions = _groq_client(
+        {"small-model": [_schema_failure(), _schema_failure()]}, fallback_model=None
+    )
+
+    with pytest.raises(LLMRequestError):
+        client.complete_json([], {}, "invoice_extraction")
+    assert len(completions.requests) == 2
+
+
+def test_groq_config_is_read_from_the_environment():
+    config = OpenAICompatibleConfig.from_env(
+        {"GROQ_API_KEY": "gsk-test", "TEXT_LLM_MODEL": "qwen/qwen3.8-27b", "TEXT_LLM_REASONING_EFFORT": ""}
+    )
+
+    assert config.api_key == "gsk-test"
+    assert config.base_url == "https://api.groq.com/openai/v1"
+    assert config.model == "qwen/qwen3.8-27b"
+    assert config.fallback_model == "openai/gpt-oss-20b"
+    assert config.reasoning_effort is None
+
+    self_hosted = OpenAICompatibleConfig.from_env(
+        {"TEXT_LLM_API_KEY": "local", "TEXT_LLM_BASE_URL": "http://localhost:11434/v1"}
+    )
+    assert self_hosted.base_url == "http://localhost:11434/v1"
+
+
+# --- provider chain ---------------------------------------------------------------
+
+
+def test_providers_are_chained_open_model_first():
+    groq_only = build_client_from_env({"GROQ_API_KEY": "gsk-test"})
+    both = build_client_from_env({"GROQ_API_KEY": "gsk-test", "GEMINI_API_KEY": "gem-test"})
+
+    assert isinstance(groq_only, OpenAICompatibleExtractionClient)
+    assert isinstance(both, FallbackLLMClient)
+    assert [type(client) for client in both._clients] == [
+        OpenAICompatibleExtractionClient,
+        GeminiExtractionClient,
+    ]
+
+
+def test_fallback_client_moves_to_the_next_provider(stub_client):
+    failing = stub_client(error=LLMRequestError("StatusError 503"))
+    working = stub_client({"invoice_number": {"value": "INV-1"}})
+    working.last_model = "gemini-3.8-flash"
+
+    chain = FallbackLLMClient([failing, working])
+
+    assert chain.complete_json([], {}, "invoice_extraction") == {"invoice_number": {"value": "INV-1"}}
+    assert chain.last_model == "gemini-3.8-flash"
+
+
+def test_result_records_the_model_that_answered(sample, stub_client, model_fields):
+    client = stub_client(model_fields({"invoice_number": ("INV-2026-0417", 0.98)}))
+    client.last_model = "openai/gpt-oss-20b"
+
+    with_model = extract_with(client, sample("invoice_normal"))
+    rules_only = DocumentExtractor(use_llm=False).extract(sample("invoice_normal"))
+
+    assert with_model.model == "openai/gpt-oss-20b"
+    assert rules_only.model is None

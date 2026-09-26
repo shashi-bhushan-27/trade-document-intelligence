@@ -22,6 +22,7 @@ class DocumentType(str, Enum):
     INVOICE = "invoice"
     EWAY_BILL = "eway_bill"
     GRN = "grn"
+    WEIGHBRIDGE = "weighbridge"
 
 
 class FieldReason(str, Enum):
@@ -144,15 +145,35 @@ class GRNExtraction(BaseModel):
     po_number: ExtractedField = Field(default_factory=ExtractedField.missing)
     item: ExtractedField = Field(default_factory=ExtractedField.missing)
     received_quantity: ExtractedField = Field(default_factory=ExtractedField.missing)
+    # The weight received, when printed (often in the same column as the
+    # item count). What the weighbridge check compares net weight against.
+    received_weight: ExtractedField = Field(default_factory=ExtractedField.missing)
     vehicle_number: ExtractedField = Field(default_factory=ExtractedField.missing)
 
 
-DocumentExtractionModel = Union[InvoiceExtraction, EWayBillExtraction, GRNExtraction]
+class WeighbridgeExtraction(BaseModel):
+    """Fields extracted from a weighbridge receipt (weighment slip)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    slip_number: ExtractedField = Field(default_factory=ExtractedField.missing)
+    vehicle_number: ExtractedField = Field(default_factory=ExtractedField.missing)
+    material: ExtractedField = Field(default_factory=ExtractedField.missing)
+    gross_weight: ExtractedField = Field(default_factory=ExtractedField.missing)
+    tare_weight: ExtractedField = Field(default_factory=ExtractedField.missing)
+    net_weight: ExtractedField = Field(default_factory=ExtractedField.missing)
+    weighment_date: ExtractedField = Field(default_factory=ExtractedField.missing)
+
+
+DocumentExtractionModel = Union[
+    InvoiceExtraction, EWayBillExtraction, GRNExtraction, WeighbridgeExtraction
+]
 
 DOCUMENT_MODELS: dict[DocumentType, type[BaseModel]] = {
     DocumentType.INVOICE: InvoiceExtraction,
     DocumentType.EWAY_BILL: EWayBillExtraction,
     DocumentType.GRN: GRNExtraction,
+    DocumentType.WEIGHBRIDGE: WeighbridgeExtraction,
 }
 
 
@@ -164,6 +185,37 @@ def model_for(document_type: DocumentType) -> type[BaseModel]:
 def field_names_for(document_type: DocumentType) -> tuple[str, ...]:
     """Return the required field names for a document type, in schema order."""
     return tuple(model_for(document_type).model_fields)
+
+
+class PrintedField(BaseModel):
+    """One label/value pair exactly as printed on the document.
+
+    Unlike the key fields (a fixed schema per document type), these follow
+    the document's own layout: its own section headings and labels, in
+    reading order - every field on the bill, not just the ones validation
+    needs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    section: str | None = None
+    label: str
+    value: str | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class LineItem(BaseModel):
+    """One row of the document's goods / items table, values as printed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = None
+    hsn_code: str | None = None
+    quantity: str | None = None
+    unit: str | None = None
+    rate: str | None = None
+    amount: str | None = None
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 def derive_status(fields: dict[str, ExtractedField]) -> ExtractionStatus:
@@ -197,6 +249,18 @@ class ExtractionResult(BaseModel):
     fields: dict[str, ExtractedField] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
+    model: str | None = Field(
+        default=None,
+        description="The language model that contributed to this result, if any.",
+    )
+    printed_fields: list[PrintedField] = Field(
+        default_factory=list,
+        description="Every label/value on the document, in its own layout (needs a model).",
+    )
+    line_items: list[LineItem] = Field(
+        default_factory=list,
+        description="Every row of the items table (needs a model).",
+    )
 
     @classmethod
     def from_document_model(
@@ -208,6 +272,9 @@ class ExtractionResult(BaseModel):
         document_type_confidence: float = 1.0,
         warnings: list[str] | None = None,
         error: str | None = None,
+        llm_model: str | None = None,
+        printed_fields: list[PrintedField] | None = None,
+        line_items: list[LineItem] | None = None,
     ) -> ExtractionResult:
         """Build a result from a validated per-document-type schema instance."""
         fields = {name: getattr(model, name) for name in type(model).model_fields}
@@ -219,6 +286,9 @@ class ExtractionResult(BaseModel):
             fields=fields,
             warnings=warnings or [],
             error=error,
+            model=llm_model,
+            printed_fields=printed_fields or [],
+            line_items=line_items or [],
         )
 
     @classmethod

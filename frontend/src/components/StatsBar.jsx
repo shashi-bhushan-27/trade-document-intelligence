@@ -36,7 +36,7 @@ export default function StatsBar({
         </div>
 
         <div className="kpi-foot">
-          Confidence below 75%
+          Below the review threshold
         </div>
 
       </div>

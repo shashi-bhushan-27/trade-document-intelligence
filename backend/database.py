@@ -29,6 +29,26 @@ OCR_FALLBACK_CONFIDENCE_THRESHOLD = float(
     os.getenv("OCR_FALLBACK_CONFIDENCE_THRESHOLD", "0.55")
 )
 
+# Second router trigger: route to the vision fallback when more than this
+# share of the OCR'd text came from low-confidence lines. The page average
+# above can't see handwriting under a crisp printed letterhead (a handwritten
+# bill measured 0.88 average but 32% low-confidence text; a printed invoice
+# measured 0%).
+OCR_LOW_CONFIDENCE_TEXT_RATIO = float(
+    os.getenv("OCR_LOW_CONFIDENCE_TEXT_RATIO", "0.20")
+)
+
+# Document types that are normally filled in by hand (GRNs are written up by
+# the store keeper) go straight to the vision path. OCR can read neat
+# handwriting *confidently* yet still garble the table - on a real GRN it
+# merged "31180 @ 27.15" (weight @ rate) into one number - so confidence
+# alone can't catch these. Comma-separated; empty disables.
+VISION_FIRST_DOCUMENT_TYPES = frozenset(
+    document_type.strip().lower()
+    for document_type in os.getenv("VISION_FIRST_DOCUMENT_TYPES", "grn").split(",")
+    if document_type.strip()
+)
+
 if not DATABASE_URL:
     raise ValueError("DATABASE_URL is not set in the .env file")
 

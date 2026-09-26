@@ -1,20 +1,99 @@
+import logging
 import os
+import threading
+from collections import defaultdict, deque
 from typing import Any
+
+import numpy as np
 
 os.environ["FLAGS_enable_pir_api"] = "0"
 
 from paddleocr import PaddleOCR
 
+from ocr.engine.layout import reconstruct_layout
 from ocr.engine.result import (
     OCRPageResult,
     OCRTextBlock,
 )
+
+logger = logging.getLogger(__name__)
+
+
+# --------------------------------------------------------------------------
+# Character-level confidence
+#
+# The recognizer computes one probability per decoded character, then
+# PaddleX's BaseRecLabelDecode.decode averages them into the single
+# per-line score the pipeline returns. This wraps decode to also record
+# the per-character list. It relies on PaddleX internals (verified on
+# paddlex 3.7.2), so every step is guarded: if the hook can't install or
+# a captured list doesn't line up with its text, that line just falls
+# back to its line score for every character - never an OCR failure.
+# --------------------------------------------------------------------------
+
+_capture_lock = threading.Lock()
+_captured: list[tuple[str, list[float]]] | None = None
+
+
+def _install_char_confidence_hook() -> bool:
+    try:
+        from paddlex.inference.models.text_recognition import processors
+    except ImportError:
+        logger.warning("character-level OCR confidence unavailable: PaddleX decoder not found")
+        return False
+
+    decoder = processors.BaseRecLabelDecode
+    original = decoder.decode
+    if getattr(original, "_records_char_confidences", False):
+        return True
+
+    def decode(self, text_index, text_prob=None, is_remove_duplicate=False, return_word_box=False):
+        results = original(self, text_index, text_prob, is_remove_duplicate, return_word_box)
+        sink = _captured
+        if sink is None or text_prob is None or getattr(self, "reverse", False):
+            return results
+        try:
+            ignored = self.get_ignored_tokens()
+            for batch_index, result in enumerate(results):
+                indices = np.asarray(text_index[batch_index])
+                selection = np.ones(len(indices), dtype=bool)
+                if is_remove_duplicate:
+                    selection[1:] = indices[1:] != indices[:-1]
+                for token in ignored:
+                    selection &= indices != token
+                probabilities = [float(p) for p in np.asarray(text_prob[batch_index])[selection]]
+                if len(probabilities) == len(result[0]):
+                    sink.append((result[0], probabilities))
+        except Exception:
+            logger.debug("could not record character confidences", exc_info=True)
+        return results
+
+    decode._records_char_confidences = True
+    decoder.decode = decode
+    return True
+
+
+def _match_char_confidences(
+    texts: list[str], captured: list[tuple[str, list[float]]]
+) -> list[list[float]]:
+    """Pair each recognized line with its captured character list.
+
+    The recognizer may batch (and so decode) lines in a different order
+    from the one the pipeline returns them in, so lines are matched by
+    their text; identical lines are consumed in order.
+    """
+    by_text: dict[str, deque[list[float]]] = defaultdict(deque)
+    for text, probabilities in captured:
+        by_text[text].append(probabilities)
+    return [by_text[text].popleft() if by_text[text] else [] for text in texts]
 
 
 class PaddleOCREngine:
     """Reusable OCR engine wrapper around PaddleOCR."""
 
     def __init__(self) -> None:
+        self.char_confidence_available = _install_char_confidence_hook()
+
         self.ocr = PaddleOCR(
             lang="en",
             device="cpu",
@@ -41,21 +120,33 @@ class PaddleOCREngine:
         page_number: int,
     ) -> OCRPageResult:
 
-        result = self.ocr.predict(
-            image_path,
+        global _captured
 
-            # Explicitly enable the same capabilities
-            # during prediction.
-            use_doc_orientation_classify=True,
-            use_doc_unwarping=True,
-            use_textline_orientation=True,
+        # One page at a time: the capture sink is shared module state,
+        # and the engine instance is shared across callers anyway.
+        with _capture_lock:
+            _captured = []
+            try:
+                result = list(
+                    self.ocr.predict(
+                        image_path,
 
-            # Do not discard low-confidence text.
-            text_rec_score_thresh=0.0,
+                        # Explicitly enable the same capabilities
+                        # during prediction.
+                        use_doc_orientation_classify=True,
+                        use_doc_unwarping=True,
+                        use_textline_orientation=True,
 
-            # Preserve word-level information.
-            return_word_box=True,
-        )
+                        # Do not discard low-confidence text.
+                        text_rec_score_thresh=0.0,
+
+                        # Preserve word-level information.
+                        return_word_box=True,
+                    )
+                )
+            finally:
+                captured = _captured
+                _captured = None
 
         text_blocks: list[OCRTextBlock] = []
         confidences: list[float] = []
@@ -140,6 +231,11 @@ class PaddleOCREngine:
             # OCR text + confidence + bounding boxes
             # -------------------------------------------------
 
+            line_char_confidences = _match_char_confidences(
+                [str(text) for text in recognized_texts],
+                captured,
+            )
+
             for index, (
                 text,
                 score,
@@ -159,6 +255,20 @@ class PaddleOCREngine:
 
                 if not cleaned_text:
                     continue
+
+                # Trim the per-character list the same way the
+                # text was trimmed, so the two stay aligned.
+                char_confidences = line_char_confidences[index]
+                if len(char_confidences) == len(str(text)):
+                    leading = len(str(text)) - len(str(text).lstrip())
+                    char_confidences = [
+                        round(value, 4)
+                        for value in char_confidences[
+                            leading:leading + len(cleaned_text)
+                        ]
+                    ]
+                else:
+                    char_confidences = []
 
                 confidence = float(score)
 
@@ -194,16 +304,17 @@ class PaddleOCREngine:
                             4,
                         ),
                         bounding_box=bounding_box,
+                        char_confidences=char_confidences,
                     )
                 )
 
         # -----------------------------------------------------
-        # Build raw text
+        # Build raw text, with rows and columns restored from
+        # the line boxes (see ocr/engine/layout.py)
         # -----------------------------------------------------
 
-        raw_text = "\n".join(
-            block.text
-            for block in text_blocks
+        raw_text, char_confidences = reconstruct_layout(
+            text_blocks
         )
 
         # -----------------------------------------------------
@@ -225,6 +336,7 @@ class PaddleOCREngine:
                 4,
             ),
             text_blocks=text_blocks,
+            char_confidences=char_confidences,
             page_width=page_width,
             page_height=page_height,
             orientation_angle=orientation_angle,

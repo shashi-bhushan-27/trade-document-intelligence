@@ -10,8 +10,9 @@ echo ==========================================
 if not exist ".env" (
     echo Creating .env from .env.example...
     copy ".env.example" ".env" >nul
-    echo IMPORTANT: edit .env and set GEMINI_API_KEY, or extraction
-    echo runs on rules only and handwritten documents come back empty.
+    echo IMPORTANT: edit .env and set GROQ_API_KEY and GEMINI_API_KEY,
+    echo or extraction runs on rules only and handwritten documents
+    echo come back empty.
 )
 
 echo.

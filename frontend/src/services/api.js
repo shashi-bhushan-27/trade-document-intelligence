@@ -143,10 +143,34 @@ function normalizeDocumentResponse(
             data.ocr_confidence ??
             0
         ),
+
+      char_confidence:
+        data.ocr?.char_confidence ??
+        null,
+
+      low_confidence_char_ratio:
+        data.ocr?.low_confidence_char_ratio ??
+        null,
+
+      low_confidence_text_ratio:
+        data.ocr?.low_confidence_text_ratio ??
+        null,
+
+      char_confidences:
+        data.ocr?.char_confidences ??
+        null,
     },
 
     fields:
       data.fields ?? {},
+
+    // Every label/value printed on the document, and its item
+    // table rows (only on the single-document response).
+    printed_fields:
+      data.printed_fields ?? [],
+
+    line_items:
+      data.line_items ?? [],
 
     status:
       data.status ??
@@ -1110,6 +1134,9 @@ const BACKEND_CHECK_TYPE_MAP = {
 
   invoice_grn_quantity:
     "invoice_vs_grn_quantity",
+
+  weighbridge_grn_invoice_weight:
+    "weighbridge_vs_grn_weight",
 };
 
 /*
@@ -1132,6 +1159,7 @@ function adaptBackendValidationResult(
   let invoiceValue = null;
   let ewayValue = null;
   let grnValue = null;
+  let weighbridgeValue = null;
 
   if (
     check ===
@@ -1151,6 +1179,12 @@ function adaptBackendValidationResult(
   ) {
     invoiceValue = item.value_1;
     grnValue = item.value_2;
+  } else if (
+    check ===
+    "weighbridge_vs_grn_weight"
+  ) {
+    weighbridgeValue = item.value_1;
+    grnValue = item.value_2;
   }
 
   return {
@@ -1159,6 +1193,7 @@ function adaptBackendValidationResult(
     invoice_value: invoiceValue,
     eway_value: ewayValue,
     grn_value: grnValue,
+    weighbridge_value: weighbridgeValue,
     difference: item.difference,
     message: item.message,
   };
@@ -1250,6 +1285,90 @@ export async function saveCorrection(
         ),
     }
   );
+}
+
+
+/* =========================================================
+   6b. PATCH /documents/{id}/line-items/{position}
+
+   Only the changed cells are sent; the backend records a
+   correction per cell and learns the item name -> HSN pair.
+========================================================= */
+
+export async function saveLineItem(
+  documentId,
+  position,
+  changes
+) {
+  if (USE_MOCK_API) {
+    await delay(300);
+
+    return {
+      position,
+      ...changes,
+      confidence: 1,
+    };
+  }
+
+
+  return request(
+    `/documents/${documentId}/line-items/${position}`,
+    {
+      method: "PATCH",
+
+      body: JSON.stringify(
+        changes
+      ),
+    }
+  );
+}
+
+
+/* =========================================================
+   6c. GET /items/suggest
+
+   Items similar to a line item's description, each with its
+   HSN code: reviewer-confirmed items, the major commodities
+   and the official GST HSN directory. `hsn` is the code
+   printed on the same line, if any.
+========================================================= */
+
+export async function suggestItems(
+  query,
+  hsn
+) {
+  const text =
+    String(query ?? "").trim();
+
+  const code =
+    String(hsn ?? "").trim();
+
+  if (
+    USE_MOCK_API ||
+    (!text && !code)
+  ) {
+    return [];
+  }
+
+
+  const params =
+    new URLSearchParams({
+      query: text,
+      limit: "8",
+    });
+
+  if (code) {
+    params.set("hsn", code);
+  }
+
+
+  const response =
+    await request(
+      `/items/suggest?${params}`
+    );
+
+
+  return response?.suggestions || [];
 }
 
 
