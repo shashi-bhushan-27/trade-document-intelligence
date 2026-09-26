@@ -76,9 +76,9 @@ def test_handwritten_form_types_go_to_vision_even_with_confident_ocr(paths):
 def test_clean_printed_ocr_uses_the_text_path(paths):
     calls, _ = paths
 
-    fields, engine = main.route_extraction(PRINTED, "invoice", "invoice.png")
+    result, engine = main.route_extraction(PRINTED, "invoice", "invoice.png")
 
-    assert fields["invoice_number"]["value"] == "FROM_TEXT"
+    assert result.fields["invoice_number"].value == "FROM_TEXT"
     assert engine == "ocr_text+openai/gpt-oss-20b"
     assert calls == {"text": 1, "vision": 0}
 
@@ -87,9 +87,9 @@ def test_handwriting_under_a_printed_letterhead_goes_to_vision(paths):
     # Page average 0.883 looks fine; the 32% low-confidence text is the tell.
     calls, _ = paths
 
-    fields, engine = main.route_extraction(HANDWRITTEN, "invoice", "invoice.png")
+    result, engine = main.route_extraction(HANDWRITTEN, "invoice", "invoice.png")
 
-    assert fields["invoice_number"]["value"] == "FROM_IMAGE"
+    assert result.fields["invoice_number"].value == "FROM_IMAGE"
     assert engine == "vision+gemini-3.8-flash"
     # Extracting from the garbled text would just copy its misreadings.
     assert calls == {"text": 0, "vision": 1}
@@ -108,9 +108,9 @@ def test_nothing_extracted_from_good_ocr_falls_back_to_vision(paths):
     calls, outcomes = paths
     outcomes["text"] = FAILED
 
-    fields, engine = main.route_extraction(PRINTED, "invoice", "invoice.png")
+    result, engine = main.route_extraction(PRINTED, "invoice", "invoice.png")
 
-    assert fields["invoice_number"]["value"] == "FROM_IMAGE"
+    assert result.fields["invoice_number"].value == "FROM_IMAGE"
     assert engine == "vision+gemini-3.8-flash"
     assert calls == {"text": 1, "vision": 1}
 
@@ -120,9 +120,9 @@ def test_vision_unavailable_falls_back_to_ocr_text(paths):
     outcomes["vision"] = LLMNotConfiguredError("GEMINI_API_KEY is not set")
     outcomes["text"] = _result("FROM_TEXT", model=None)
 
-    fields, engine = main.route_extraction(HANDWRITTEN, "invoice", "invoice.png")
+    result, engine = main.route_extraction(HANDWRITTEN, "invoice", "invoice.png")
 
-    assert fields["invoice_number"]["value"] == "FROM_TEXT"
+    assert result.fields["invoice_number"].value == "FROM_TEXT"
     assert engine == "ocr_text_rules_only"
     assert calls == {"text": 1, "vision": 1}
 
@@ -131,8 +131,8 @@ def test_empty_vision_result_falls_back_to_ocr_text(paths):
     calls, outcomes = paths
     outcomes["vision"] = FAILED
 
-    fields, engine = main.route_extraction(HANDWRITTEN, "invoice", "invoice.png")
+    result, engine = main.route_extraction(HANDWRITTEN, "invoice", "invoice.png")
 
-    assert fields["invoice_number"]["value"] == "FROM_TEXT"
+    assert result.fields["invoice_number"].value == "FROM_TEXT"
     assert engine == "ocr_text+openai/gpt-oss-20b"
     assert calls == {"text": 1, "vision": 1}

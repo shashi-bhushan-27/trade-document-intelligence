@@ -212,6 +212,127 @@ def create_document_fields(
     return created_fields
 
 
+def create_printed_fields(
+    db: Session,
+    document,
+    printed_fields: list
+):
+    """
+    Save every label/value printed on the document (beyond the fixed key
+    fields), keeping its section, printed label and reading order.
+    """
+
+    for position, printed in enumerate(printed_fields):
+
+        ocr = printed.get("ocr") or {}
+        span = ocr.get("span") or [None, None]
+
+        db.add(
+            models.DocumentField(
+                document_id=document.id,
+                field_name=f"printed.{position}",
+                field_value=printed.get("value"),
+                confidence=printed.get("confidence"),
+                kind="printed",
+                section=printed.get("section"),
+                label=printed.get("label"),
+                position=position,
+                ocr_confidence=ocr.get("confidence"),
+                ocr_min_char_confidence=ocr.get("min_char_confidence"),
+                ocr_span_start=span[0],
+                ocr_span_end=span[1]
+            )
+        )
+
+    db.commit()
+
+
+LINE_ITEM_COLUMNS = ("description", "hsn_code", "quantity", "unit", "rate", "amount")
+
+
+def create_line_items(
+    db: Session,
+    document,
+    line_items: list
+):
+    for position, item in enumerate(line_items):
+
+        ocr = item.get("ocr") or {}
+        span = ocr.get("span") or [None, None]
+
+        db.add(
+            models.LineItem(
+                document_id=document.id,
+                position=position,
+                **{column: item.get(column) for column in LINE_ITEM_COLUMNS},
+                confidence=item.get("confidence"),
+                ocr_confidence=ocr.get("confidence"),
+                ocr_min_char_confidence=ocr.get("min_char_confidence"),
+                ocr_span_start=span[0],
+                ocr_span_end=span[1]
+            )
+        )
+
+    db.commit()
+
+
+def get_line_item(db: Session, document, position: int):
+    return (
+        db.query(models.LineItem)
+        .filter(
+            models.LineItem.document_id == document.id,
+            models.LineItem.position == position
+        )
+        .first()
+    )
+
+
+def update_line_item(
+    db: Session,
+    document,
+    item,
+    changes: dict,
+    corrected_by: str = None
+):
+    """
+    Apply a reviewer's edits to one line item. Each changed cell is recorded
+    as its own Correction (field_name "line_item.{position}.{column}") - the
+    audit trail and the original/corrected pairs a future model trains on.
+    """
+
+    original_confidence = item.confidence
+    changed = False
+
+    for column, value in changes.items():
+
+        original = getattr(item, column)
+
+        if value == original:
+            continue
+
+        db.add(
+            models.Correction(
+                document_id=document.id,
+                field_name=f"line_item.{item.position}.{column}",
+                original_value=original,
+                corrected_value=value,
+                original_confidence=original_confidence,
+                corrected_by=corrected_by
+            )
+        )
+
+        setattr(item, column, value)
+        changed = True
+
+    if changed:
+        item.confidence = 1.0
+
+    db.commit()
+    db.refresh(item)
+
+    return item
+
+
 def get_document_field(
     db: Session,
     document_id: str,
@@ -358,7 +479,8 @@ def upsert_master_value(
     )
 
     if existing:
-        if entity_name and not existing.entity_name:
+        # The latest confirmation wins, e.g. a reviewer fixing an item's HSN.
+        if entity_name and existing.entity_name != entity_name:
             existing.entity_name = entity_name
             db.commit()
         return existing

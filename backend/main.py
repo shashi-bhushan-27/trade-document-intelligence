@@ -29,6 +29,7 @@ from backend.database import (
     VISION_FIRST_DOCUMENT_TYPES
 )
 from backend import crud
+from backend import hsn as hsn_directory
 from backend import validation
 from backend import ocr
 from backend.ocr_confidence import document_summary, field_ocr
@@ -46,6 +47,8 @@ from backend.schemas import (
     ValidationResultResponse,
     CorrectionCreate,
     CorrectionResponse,
+    LineItemData,
+    LineItemUpdate,
     DocumentSource,
     OCRData
 )
@@ -228,6 +231,46 @@ def _fields_from_result(
     }
 
 
+def _printed_from_result(
+    result: ExtractionResult,
+    ocr_result: ocr.OCRResult
+) -> list:
+    return [
+        {
+            "section": printed.section,
+            "label": printed.label,
+            "value": printed.value,
+            "confidence": printed.confidence,
+            "ocr": field_ocr(
+                ocr_result.text,
+                ocr_result.char_confidences,
+                printed.value
+            )
+        }
+        for printed in result.printed_fields
+    ]
+
+
+def _items_from_result(
+    result: ExtractionResult,
+    ocr_result: ocr.OCRResult
+) -> list:
+    return [
+        {
+            **item.model_dump(exclude={"confidence"}),
+            "confidence": item.confidence,
+            # How clearly the item's name was read - the cell a reviewer
+            # most often has to fix.
+            "ocr": field_ocr(
+                ocr_result.text,
+                ocr_result.char_confidences,
+                item.description
+            )
+        }
+        for item in result.line_items
+    ]
+
+
 def ocr_is_unreliable(ocr_result: ocr.OCRResult) -> bool:
     """
     Whether the OCR text is too unreliable to extract from, so the
@@ -246,12 +289,12 @@ def route_extraction(
     ocr_result: ocr.OCRResult,
     document_type: str,
     file_path: str
-) -> tuple[dict, str]:
+) -> tuple[ExtractionResult, str]:
     """
-    Extract fields for one document, routing to the Gemini vision
-    fallback when the OCR text can't be trusted.
+    Extract one document, routing to the Gemini vision fallback when the
+    OCR text can't be trusted.
 
-    Returns (fields, source_engine) - source_engine is stored on the
+    Returns (result, source_engine) - source_engine is stored on the
     document for provenance (and for a future training-data export).
     """
 
@@ -296,10 +339,7 @@ def route_extraction(
             vision_result = gemini_extract_from_image(file_path, document_type)
 
             if vision_result.extraction_status is not ExtractionStatus.FAILED:
-                return (
-                    _fields_from_result(vision_result, ocr_result),
-                    f"vision+{vision_result.model or 'gemini'}"
-                )
+                return vision_result, f"vision+{vision_result.model or 'gemini'}"
 
         except LLMError as error:
             logger.warning(
@@ -321,7 +361,7 @@ def route_extraction(
         if text_result.model
         else "ocr_text_rules_only"
     )
-    return _fields_from_result(text_result, ocr_result), text_engine
+    return text_result, text_engine
 
 
 # --------------------------------------------------
@@ -523,11 +563,13 @@ def process_document_background(
 
         ocr_result = ocr.run_ocr(file_path)
 
-        extracted_fields, source_engine = route_extraction(
+        result, source_engine = route_extraction(
             ocr_result,
             document_type,
             file_path
         )
+
+        extracted_fields = _fields_from_result(result, ocr_result)
 
         crud.update_document_after_processing(
             db,
@@ -547,6 +589,18 @@ def process_document_background(
                 document,
                 extracted_fields
             )
+
+        crud.create_printed_fields(
+            db,
+            document,
+            _printed_from_result(result, ocr_result)
+        )
+
+        crud.create_line_items(
+            db,
+            document,
+            _items_from_result(result, ocr_result)
+        )
 
         low_confidence_fields = [
             field_name
@@ -616,12 +670,33 @@ def _serialize_field_ocr(field):
     }
 
 
+def _serialize_line_item(item):
+    return {
+        "position": item.position,
+        "description": item.description,
+        "hsn_code": item.hsn_code,
+        "quantity": item.quantity,
+        "unit": item.unit,
+        "rate": item.rate,
+        "amount": item.amount,
+        "confidence": item.confidence,
+        "ocr": _serialize_field_ocr(item),
+    }
+
+
 def serialize_document(
     document,
     transaction_id: str | None = None,
-    include_char_confidences: bool = False
+    include_details: bool = False
 ):
-    return {
+    """
+    include_details adds what only the single-document view needs:
+    per-character OCR confidences, every printed field and the line items.
+    """
+
+    key_fields = [field for field in document.fields if field.kind != "printed"]
+
+    serialized = {
         "document_id": document.document_id,
 
         "transaction_id": (
@@ -641,7 +716,7 @@ def serialize_document(
             "file_type": document.file_type
         },
 
-        "ocr": _serialize_ocr(document, include_char_confidences),
+        "ocr": _serialize_ocr(document, include_details),
 
         "fields": {
             field.field_name: {
@@ -657,12 +732,33 @@ def serialize_document(
                 ),
                 "ocr": _serialize_field_ocr(field)
             }
-            for field in document.fields
+            for field in key_fields
         },
 
         "status": document.status,
         "source_engine": document.source_engine
     }
+
+    if include_details:
+        serialized["printed_fields"] = [
+            {
+                "field_name": field.field_name,
+                "section": field.section,
+                "label": field.label,
+                "value": field.field_value,
+                "confidence": field.confidence,
+                "ocr": _serialize_field_ocr(field),
+            }
+            for field in sorted(
+                (f for f in document.fields if f.kind == "printed"),
+                key=lambda f: f.position
+            )
+        ]
+        serialized["line_items"] = [
+            _serialize_line_item(item) for item in document.line_items
+        ]
+
+    return serialized
 
 
 def serialize_transaction(transaction):
@@ -705,7 +801,7 @@ def get_document(
             detail="Document not found"
         )
 
-    return serialize_document(document, include_char_confidences=True)
+    return serialize_document(document, include_details=True)
 
 
 # --------------------------------------------------
@@ -913,6 +1009,54 @@ def create_correction(
 
 
 # --------------------------------------------------
+# EDIT A LINE ITEM
+# --------------------------------------------------
+
+@app.patch(
+    "/documents/{document_id}/line-items/{position}",
+    response_model=LineItemData
+)
+def update_line_item(
+    document_id: str,
+    position: int,
+    update: LineItemUpdate,
+    db: Session = Depends(get_db)
+):
+
+    document = crud.get_document(db, document_id)
+
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    item = crud.get_line_item(db, document, position)
+
+    if item is None:
+        raise HTTPException(status_code=404, detail="Line item not found")
+
+    changes = update.model_dump(exclude_unset=True, exclude={"corrected_by"})
+
+    item = crud.update_line_item(
+        db,
+        document,
+        item,
+        changes,
+        corrected_by=update.corrected_by
+    )
+
+    # A reviewer-confirmed item name and its HSN code become a suggestion
+    # for the next document that misreads that item.
+    if item.description and item.hsn_code:
+        crud.upsert_master_value(
+            db,
+            field_name="item",
+            value=item.description,
+            entity_name=item.hsn_code
+        )
+
+    return _serialize_line_item(item)
+
+
+# --------------------------------------------------
 # MASTER VALUE SUGGESTIONS
 #
 # Fuzzy-matches an extracted value (e.g. a GSTIN OCR may have gotten
@@ -978,5 +1122,35 @@ def suggest_master_values(
             }
             for _matched_value, score, candidate_id in matches
         ]
+    }
+
+
+# --------------------------------------------------
+# ITEM SUGGESTIONS (item name -> HSN code)
+#
+# For a line item's description as read ("main"), the likely items with
+# their HSN codes ("Maize", 1005): this company's reviewer-confirmed items,
+# the major agri commodities and the official GST HSN/SAC directory (see
+# backend/hsn.py). hsn is the code printed on the same line, if any.
+# --------------------------------------------------
+
+@app.get("/items/suggest")
+def suggest_items(
+    query: str = "",
+    hsn: str = None,
+    limit: int = 8,
+    db: Session = Depends(get_db)
+):
+
+    if not query.strip() and not (hsn or "").strip():
+        return {"suggestions": []}
+
+    return {
+        "suggestions": hsn_directory.suggest_items(
+            db,
+            query,
+            hsn=hsn,
+            limit=max(1, min(limit, 20))
+        )
     }
 

@@ -52,6 +52,39 @@ class DocumentCreate(BaseModel):
     source_engine: Optional[str] = None
 
 
+class PrintedFieldData(BaseModel):
+    """A label/value as printed on the document, in its own layout."""
+    field_name: str
+    section: Optional[str] = None
+    label: Optional[str] = None
+    value: Optional[str] = None
+    confidence: Optional[float] = None
+    ocr: Optional[FieldOCR] = None
+
+
+class LineItemData(BaseModel):
+    position: int
+    description: Optional[str] = None
+    hsn_code: Optional[str] = None
+    quantity: Optional[str] = None
+    unit: Optional[str] = None
+    rate: Optional[str] = None
+    amount: Optional[str] = None
+    confidence: Optional[float] = None
+    ocr: Optional[FieldOCR] = None
+
+
+class LineItemUpdate(BaseModel):
+    """Reviewer edits to one line item; only the columns sent are changed."""
+    description: Optional[str] = None
+    hsn_code: Optional[str] = None
+    quantity: Optional[str] = None
+    unit: Optional[str] = None
+    rate: Optional[str] = None
+    amount: Optional[str] = None
+    corrected_by: Optional[str] = None
+
+
 class DocumentResponse(BaseModel):
     document_id: str
     transaction_id: Optional[str]
@@ -61,6 +94,9 @@ class DocumentResponse(BaseModel):
     fields: Dict[str, FieldData]
     status: str
     source_engine: Optional[str] = None
+    # Only on the single-document response.
+    printed_fields: Optional[List[PrintedFieldData]] = None
+    line_items: Optional[List[LineItemData]] = None
 
 
 class CorrectionCreate(BaseModel):

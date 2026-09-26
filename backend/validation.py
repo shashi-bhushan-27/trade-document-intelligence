@@ -101,7 +101,7 @@ def _build_documents_payload(transaction) -> dict:
                     "confidence": field.confidence,
                 }
                 for field in document.fields
-                if field.field_value is not None
+                if field.field_value is not None and field.kind != "printed"
             }
         }
 
