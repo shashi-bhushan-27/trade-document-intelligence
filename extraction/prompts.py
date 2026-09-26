@@ -125,13 +125,29 @@ def schema_name_for(document_type: DocumentType) -> str:
     return f"{document_type.value}_extraction"
 
 
+PRINTED_FIELDS_KEY = "printed_fields"
+LINE_ITEMS_KEY = "line_items"
+LINE_ITEM_COLUMNS = ("description", "hsn_code", "quantity", "unit", "rate", "amount")
+
+_NULLABLE_STRING = {"type": ["string", "null"]}
+_CONFIDENCE = {"type": "number", "minimum": 0.0, "maximum": 1.0}
+
+DOCUMENT_CONTENT_INSTRUCTIONS = """Also return the whole document, in its own layout:
+
+- printed_fields: every label and value printed on the document, in reading order (top to bottom, left to right). Set "section" to the document's own heading the field sits under (e.g. "Consignee (Ship to)", "1. E-WAY BILL Details"), or null if none. Copy each label and value exactly as printed. Include fields you already returned above. Leave out line-item table rows (those go in line_items) and text that has no value (headings, footers, declarations).
+- line_items: one entry per row of the goods / items table, in order, values exactly as printed: description, HSN / SAC code, quantity, unit, rate and amount. Use null for a column the row doesn't have. Leave out total and tax rows. Return an empty list if the document has no items table."""
+
+
 def build_response_schema(document_type: DocumentType) -> dict[str, Any]:
     """Build a strict JSON schema for the model response.
 
     Values are requested as strings so the document's own formatting survives the
     round trip. Typing and normalisation happen in :mod:`extraction.validation`.
+    Besides the per-type key fields, the response carries every printed field
+    and every line item (see DOCUMENT_CONTENT_INSTRUCTIONS) - one call per
+    document, in a shape strict-mode decoders accept.
     """
-    properties = {
+    properties: dict[str, Any] = {
         name: {
             "type": "object",
             "additionalProperties": False,
@@ -141,11 +157,37 @@ def build_response_schema(document_type: DocumentType) -> dict[str, Any]:
                     "type": ["string", "null"],
                     "description": "Value exactly as printed, or null when absent.",
                 },
-                "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                "confidence": _CONFIDENCE,
                 "reason": {"type": ["string", "null"]},
             },
         }
         for name in field_names_for(document_type)
+    }
+    properties[PRINTED_FIELDS_KEY] = {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["section", "label", "value", "confidence"],
+            "properties": {
+                "section": _NULLABLE_STRING,
+                "label": {"type": "string"},
+                "value": _NULLABLE_STRING,
+                "confidence": _CONFIDENCE,
+            },
+        },
+    }
+    properties[LINE_ITEMS_KEY] = {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": [*LINE_ITEM_COLUMNS, "confidence"],
+            "properties": {
+                **{column: _NULLABLE_STRING for column in LINE_ITEM_COLUMNS},
+                "confidence": _CONFIDENCE,
+            },
+        },
     }
     return {
         "type": "object",
@@ -166,6 +208,7 @@ def build_user_prompt(document_type: DocumentType, ocr_text: str) -> str:
         f"Document type: {_DOCUMENT_LABELS[document_type]}.\n\n"
         f"Extract these fields:\n{fields}\n\n"
         "Return null for any field not present in the OCR text below.\n\n"
+        f"{DOCUMENT_CONTENT_INSTRUCTIONS}\n\n"
         f"OCR text:\n\"\"\"\n{text}{truncated}\n\"\"\""
     )
 

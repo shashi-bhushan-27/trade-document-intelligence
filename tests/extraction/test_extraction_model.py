@@ -47,10 +47,17 @@ def test_response_schema_requires_every_field(document_type):
     schema = build_response_schema(document_type)
 
     assert schema["additionalProperties"] is False
-    assert tuple(schema["required"]) == field_names_for(document_type)
-    for field_schema in schema["properties"].values():
+    assert tuple(schema["required"]) == (*field_names_for(document_type), "printed_fields", "line_items")
+    for name in field_names_for(document_type):
+        field_schema = schema["properties"][name]
         assert field_schema["required"] == ["value", "confidence", "reason"]
         assert field_schema["properties"]["value"]["type"] == ["string", "null"]
+
+    # Strict-mode decoders need every object closed and fully required.
+    for name in ("printed_fields", "line_items"):
+        item_schema = schema["properties"][name]["items"]
+        assert item_schema["additionalProperties"] is False
+        assert set(item_schema["required"]) == set(item_schema["properties"])
 
 
 @pytest.mark.parametrize("document_type", list(DocumentType))

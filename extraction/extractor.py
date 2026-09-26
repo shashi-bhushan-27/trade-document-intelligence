@@ -21,6 +21,11 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from extraction import prompts
+from extraction.document_content import (
+    TEXT_PATH_CONFIDENCE_CAP,
+    resolve_line_items,
+    resolve_printed_fields,
+)
 from extraction.confidence import (
     UNREADABLE_CONFIDENCE,
     UNSUPPORTED_CONFIDENCE,
@@ -125,7 +130,8 @@ class DocumentExtractor:
             )
 
         warnings: list[str] = []
-        model_fields = self._model_extract(resolved_type, ocr, warnings)
+        payload = self._model_extract(resolved_type, ocr, warnings)
+        model_fields = _coerce_model_fields(payload, field_names_for(resolved_type))
         fields = {
             spec.name: self._resolve_field(spec, ocr, model_fields.get(spec.name))
             for spec in specs_for(resolved_type)
@@ -139,7 +145,13 @@ class DocumentExtractor:
             document_type_confidence=type_confidence,
             warnings=warnings,
             llm_model=(
-                getattr(self._llm_client, "last_model", None) if model_fields else None
+                getattr(self._llm_client, "last_model", None) if payload else None
+            ),
+            printed_fields=resolve_printed_fields(
+                payload.get(prompts.PRINTED_FIELDS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
+            ),
+            line_items=resolve_line_items(
+                payload.get(prompts.LINE_ITEMS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
             ),
         )
 
@@ -163,8 +175,9 @@ class DocumentExtractor:
 
     def _model_extract(
         self, document_type: DocumentType, ocr: OCRDocument, warnings: list[str]
-    ) -> dict[str, ModelGuess]:
-        """Run model extraction, degrading to rules only on any failure."""
+    ) -> Mapping[str, Any]:
+        """Run model extraction and return its raw answer (empty on any
+        failure, which degrades extraction to rules only)."""
         if self._llm_client is None:
             warnings.extend([WARNING_MODEL_UNAVAILABLE, WARNING_RULES_ONLY])
             return {}
@@ -188,7 +201,7 @@ class DocumentExtractor:
             warnings.extend([WARNING_MODEL_FAILED, WARNING_RULES_ONLY])
             return {}
 
-        return _coerce_model_fields(payload, field_names_for(document_type))
+        return payload
 
     def _resolve_field(
         self, spec: FieldSpec, ocr: OCRDocument, guess: ModelGuess | None

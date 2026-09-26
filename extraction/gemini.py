@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from extraction import prompts
+from extraction.document_content import resolve_line_items, resolve_printed_fields
 from extraction.field_rules import specs_for
 from extraction.ocr_adapter import coerce_document_type
 from extraction.llm import (
@@ -268,6 +269,12 @@ def extract_from_image(
         document_type_confidence=1.0,
         warnings=["vision_fallback_extraction"],
         llm_model=model,
+        printed_fields=resolve_printed_fields(
+            payload.get(prompts.PRINTED_FIELDS_KEY), None, _VISION_CONFIDENCE_CAP
+        ),
+        line_items=resolve_line_items(
+            payload.get(prompts.LINE_ITEMS_KEY), None, _VISION_CONFIDENCE_CAP
+        ),
     )
 
 
@@ -318,7 +325,8 @@ def _vision_instruction(document_type: DocumentType) -> str:
         "Read the attached document image directly - it may be handwritten "
         "or of poor scan quality, so read it the way a careful person would "
         "rather than expecting printed text.\n\n"
-        f"Extract these fields:\n{fields}"
+        f"Extract these fields:\n{fields}\n\n"
+        f"{prompts.DOCUMENT_CONTENT_INSTRUCTIONS}"
     )
 
 
