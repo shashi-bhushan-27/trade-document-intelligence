@@ -13,6 +13,15 @@ from ocr.validation.file_validator import validate_document
 # Create the OCR engine once and reuse it.
 ocr_engine = PaddleOCREngine()
 
+# A recognized line below this confidence counts toward
+# low_confidence_text_ratio. On a printed invoice every line
+# scored >= 0.95; on a handwritten one, 32% of the text fell
+# below 0.85 while the page average was still 0.88 - the
+# printed letterhead lifts the average and hides the
+# handwriting, so the ratio is the better "is this readable"
+# signal for callers deciding whether to trust the text.
+LOW_CONFIDENCE_LINE_CUTOFF = 0.85
+
 
 def process_document(
     file_path: str,
@@ -74,6 +83,9 @@ def process_document(
 
         all_text: list[str] = []
         all_confidences: list[float] = []
+        all_char_confidences: list[float | None] = []
+        total_chars = 0
+        low_confidence_chars = 0
 
         for page_number, image_path in enumerate(
             image_paths,
@@ -122,8 +134,14 @@ def process_document(
             # -------------------------------------------------
 
             if page_result.raw_text:
+                if all_text:
+                    # the "\n" joining this page to the previous one
+                    all_char_confidences.append(None)
                 all_text.append(
                     page_result.raw_text
+                )
+                all_char_confidences.extend(
+                    page_result.char_confidences
                 )
 
             # -------------------------------------------------
@@ -133,6 +151,12 @@ def process_document(
             all_confidences.append(
                 page_result.confidence
             )
+
+            for block in page_result.text_blocks:
+                block_chars = len(block.text.strip())
+                total_chars += block_chars
+                if block.confidence < LOW_CONFIDENCE_LINE_CUTOFF:
+                    low_confidence_chars += block_chars
 
         # -----------------------------------------------------
         # 5. Combine results from all pages
@@ -169,6 +193,15 @@ def process_document(
                     overall_confidence,
                     4,
                 ),
+                "low_confidence_text_ratio": round(
+                    low_confidence_chars / total_chars
+                    if total_chars
+                    else 1.0,
+                    4,
+                ),
+                # Aligned 1:1 with raw_text; None marks layout
+                # whitespace that was not read from the page.
+                "char_confidences": all_char_confidences,
             },
         }
 
