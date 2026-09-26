@@ -26,6 +26,7 @@ from __future__ import annotations
 import csv
 import os
 import re
+import threading
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -235,11 +236,14 @@ class _Index:
 
 
 _index: _Index | None = None
+# The review UI asks for every item row at once; build the index once.
+_index_lock = threading.Lock()
 
 
 def reset_index() -> None:
     global _index
-    _index = None
+    with _index_lock:
+        _index = None
 
 
 def _build_index(db: Session) -> _Index:
@@ -285,9 +289,10 @@ def _build_index(db: Session) -> _Index:
 
 def _get_index(db: Session) -> _Index:
     global _index
-    if _index is None:
-        _index = _build_index(db)
-    return _index
+    with _index_lock:
+        if _index is None:
+            _index = _build_index(db)
+        return _index
 
 
 # --------------------------------------------------------------------------

@@ -11,6 +11,8 @@ import StatsBar from "./components/StatsBar";
 import TransactionSelector from "./components/TransactionSelector";
 import DocumentsPanel from "./components/DocumentsPanel";
 import ExtractedFields from "./components/ExtractedFields";
+import PrintedFields from "./components/PrintedFields";
+import LineItems from "./components/LineItems";
 import DocumentPreview from "./components/DocumentPreview";
 import OcrTextView from "./components/OcrTextView";
 import ReviewerCorrection from "./components/ReviewerCorrection";
@@ -26,9 +28,12 @@ import {
   uploadDocument,
   waitForDocumentProcessing,
   saveCorrection,
+  saveLineItem,
 } from "./services/api";
 
 import {
+  LINE_ITEM_COLUMNS,
+  changedLineItemColumns,
   fieldNeedsReview,
   formatFieldLabel,
 } from "./utils/review";
@@ -38,52 +43,46 @@ import {
    HELPERS
 ========================================================= */
 
-
-function formatFieldValue(
-  field
+/*
+  The raw value as the reviewer edits and saves it. Unit and
+  currency are shown beside the input rather than baked into
+  the text, so a saved correction stays machine-readable.
+*/
+function editableValue(
+  value
 ) {
-  if (!field) {
-    return "";
+  return value === null ||
+    value === undefined
+    ? ""
+    : String(value);
+}
+
+
+/*
+  What OCR actually read for a value, sliced from the document's
+  OCR text by the span the backend located - e.g. "33,32,385.00"
+  for an amount stored as 3332385.
+*/
+function ocrReadFor(
+  fieldOcr,
+  ocrText,
+  charConfidences
+) {
+  const span =
+    fieldOcr?.span;
+
+  if (!fieldOcr || !span) {
+    return null;
   }
 
-
-  if (
-    field.value === null ||
-    field.value ===
-      undefined
-  ) {
-    return "";
-  }
-
-
-  if (field.unit) {
-    return `${field.value} ${field.unit}`;
-  }
-
-
-  if (field.currency) {
-
-    if (
-      field.currency ===
-      "INR"
-    ) {
-      return `₹${Number(
-        field.value
-      ).toLocaleString(
-        "en-IN"
-      )}`;
-    }
-
-
-    return `${field.currency} ${Number(
-      field.value
-    ).toLocaleString()}`;
-  }
-
-
-  return String(
-    field.value
-  );
+  return {
+    text: ocrText.slice(span[0], span[1]),
+    charConfidences: charConfidences
+      ? charConfidences.slice(span[0], span[1])
+      : null,
+    confidence: fieldOcr.confidence,
+    minCharConfidence: fieldOcr.min_char_confidence,
+  };
 }
 
 
@@ -184,8 +183,8 @@ function normalizeDocumentFields(
 
 
       const value =
-        formatFieldValue(
-          field
+        editableValue(
+          field.value
         );
 
 
@@ -193,25 +192,12 @@ function normalizeDocumentFields(
         fieldNeedsReview(field);
 
 
-      /*
-        What OCR actually read for this value, sliced from the
-        document's OCR text by the span the backend located -
-        e.g. "33,32,385.00" for an amount stored as 3332385.
-      */
-      const span =
-        field.ocr?.span;
-
       const ocrRead =
-        field.ocr && span
-          ? {
-              text: ocrText.slice(span[0], span[1]),
-              charConfidences: charConfidences
-                ? charConfidences.slice(span[0], span[1])
-                : null,
-              confidence: field.ocr.confidence,
-              minCharConfidence: field.ocr.min_char_confidence,
-            }
-          : null;
+        ocrReadFor(
+          field.ocr,
+          ocrText,
+          charConfidences
+        );
 
 
       return {
@@ -251,6 +237,71 @@ function normalizeDocumentFields(
       };
     }
   );
+}
+
+
+/*
+  Every other label/value printed on the document, in its own
+  sections and reading order. field_name is "printed.{n}", which
+  POST /corrections accepts like any key field.
+*/
+function normalizePrintedFields(
+  document
+) {
+  const ocrText =
+    document?.ocr?.raw_text || "";
+
+  const charConfidences =
+    document?.ocr?.char_confidences || null;
+
+  return (
+    document?.printed_fields || []
+  ).map((field) => {
+    const value =
+      editableValue(field.value);
+
+    return {
+      key: field.field_name,
+      section: field.section || null,
+      label: field.label || "",
+      value,
+      originalValue: value,
+      confidence: Number(field.confidence ?? 0),
+      ocrRead: ocrReadFor(field.ocr, ocrText, charConfidences),
+    };
+  });
+}
+
+
+function normalizeLineItems(
+  document
+) {
+  const ocrText =
+    document?.ocr?.raw_text || "";
+
+  const charConfidences =
+    document?.ocr?.char_confidences || null;
+
+  return (
+    document?.line_items || []
+  ).map((item) => {
+    const cells =
+      Object.fromEntries(
+        LINE_ITEM_COLUMNS.map((column) => [
+          column.key,
+          editableValue(item[column.key]),
+        ])
+      );
+
+    return {
+      position: item.position,
+      cells,
+      originalCells: cells,
+      confidence: Number(item.confidence ?? 0),
+      // How clearly the item's name was read.
+      ocrRead: ocrReadFor(item.ocr, ocrText, charConfidences),
+    };
+  });
 }
 
 
@@ -316,6 +367,16 @@ function normalizeDocument(
 
     fields:
       normalizeDocumentFields(
+        document
+      ),
+
+    printedFields:
+      normalizePrintedFields(
+        document
+      ),
+
+    lineItems:
+      normalizeLineItems(
         document
       ),
   };
@@ -923,29 +984,125 @@ function App() {
   }
 
 
+  function updatePrintedField(
+    key,
+    value
+  ) {
+    setSelectedDocument((current) =>
+      current
+        ? {
+            ...current,
+            printedFields: current.printedFields.map((field) =>
+              field.key === key ? { ...field, value } : field
+            ),
+          }
+        : current
+    );
+  }
+
+
+  function updateLineItem(
+    position,
+    changes
+  ) {
+    setSelectedDocument((current) =>
+      current
+        ? {
+            ...current,
+            lineItems: current.lineItems.map((item) =>
+              item.position === position
+                ? { ...item, cells: { ...item.cells, ...changes } }
+                : item
+            ),
+          }
+        : current
+    );
+  }
+
+
+  function discardChanges() {
+    setSelectedDocument((current) =>
+      current
+        ? {
+            ...current,
+            fields: current.fields.map((field) => ({
+              ...field,
+              value: field.originalValue,
+            })),
+            printedFields: current.printedFields.map((field) => ({
+              ...field,
+              value: field.originalValue,
+            })),
+            lineItems: current.lineItems.map((item) => ({
+              ...item,
+              cells: item.originalCells,
+            })),
+          }
+        : current
+    );
+  }
+
+
   /* =========================================================
-     LOW CONFIDENCE FIELD
+     PENDING CHANGES
+
+     Everything the reviewer has edited on this document - key
+     fields, printed fields, item cells - is saved in one go.
+     With no edits, saving confirms the first flagged key field
+     as correct (its value is kept, confidence goes to 100%).
   ========================================================= */
 
-  /*
-    Every flagged field the reviewer has changed gets saved, not
-    just the first one - a handwritten invoice can flag all of
-    them at once. With no edits, saving confirms the first flagged
-    field as correct (its value is kept, confidence goes to 100%).
-  */
+  const isEdited =
+    (field) =>
+      field.value !==
+      field.originalValue;
+
 
   const editedFields =
-    selectedDocument
-      ?.fields
-      ?.filter(
-        (field) =>
-          field.value !==
-          field.originalValue
-      ) || [];
+    selectedDocument?.fields?.filter(isEdited) || [];
+
+
+  const editedPrintedFields =
+    selectedDocument?.printedFields?.filter(isEdited) || [];
+
+
+  const editedLineItems =
+    selectedDocument?.lineItems?.filter(
+      (item) => changedLineItemColumns(item).length > 0
+    ) || [];
+
+
+  const pendingChanges = [
+    ...editedFields.map((field) => ({
+      id: field.key,
+      label: field.label,
+      original: field.originalValue,
+      current: field.value,
+    })),
+
+    ...editedPrintedFields.map((field) => ({
+      id: field.key,
+      label: field.section
+        ? `${field.section} · ${field.label}`
+        : field.label,
+      original: field.originalValue,
+      current: field.value,
+    })),
+
+    ...editedLineItems.flatMap((item) =>
+      changedLineItemColumns(item).map((key) => ({
+        id: `line_item.${item.position}.${key}`,
+        label: `Item ${item.position + 1} · ${
+          LINE_ITEM_COLUMNS.find((column) => column.key === key).label
+        }`,
+        original: item.originalCells[key],
+        current: item.cells[key],
+      }))
+    ),
+  ];
 
 
   const reviewField =
-    editedFields[0] ||
     selectedDocument
       ?.fields
       ?.find(
@@ -954,24 +1111,37 @@ function App() {
 
 
   /* =========================================================
-     SAVE CORRECTION
+     SAVE CORRECTIONS
   ========================================================= */
 
   async function handleSaveCorrection() {
 
-    if (!reviewField) {
+    const confirmOnly =
+      pendingChanges.length === 0;
+
+    if (confirmOnly && !reviewField) {
       return;
     }
 
     const fieldsToSave =
-      editedFields.length > 0
-        ? editedFields
-        : [reviewField];
+      confirmOnly
+        ? [reviewField]
+        : editedFields;
 
     const savedKeys =
       new Set(
-        fieldsToSave.map(
+        [
+          ...fieldsToSave,
+          ...editedPrintedFields,
+        ].map(
           (field) => field.key
+        )
+      );
+
+    const savedPositions =
+      new Set(
+        editedLineItems.map(
+          (item) => item.position
         )
       );
 
@@ -986,17 +1156,19 @@ function App() {
       selectedDocument
         ?.transaction_id;
 
+    const documentId =
+      selectedDocument
+        ?.document_id;
+
     try {
 
-      for (const field of fieldsToSave) {
+      for (const field of [...fieldsToSave, ...editedPrintedFields]) {
 
         await saveCorrection({
 
           transactionId,
 
-          documentId:
-            selectedDocument
-              ?.document_id,
+          documentId,
 
           fieldKey:
             field.key,
@@ -1010,6 +1182,34 @@ function App() {
       }
 
 
+      for (const item of editedLineItems) {
+
+        await saveLineItem(
+          documentId,
+          item.position,
+          Object.fromEntries(
+            changedLineItemColumns(item).map((key) => [
+              key,
+              item.cells[key],
+            ])
+          )
+        );
+      }
+
+
+      const markSaved =
+        (field) =>
+          savedKeys.has(field.key)
+            ? {
+                ...field,
+                confidence: 1,
+                needsReview: false,
+                status: "Accepted",
+                originalValue: field.value,
+              }
+            : field;
+
+
       setSelectedDocument(
         (current) => {
 
@@ -1021,27 +1221,20 @@ function App() {
             ...current,
 
             fields:
-              current.fields.map(
-                (field) =>
-                  savedKeys.has(
-                    field.key
-                  )
-                    ? {
-                        ...field,
+              current.fields.map(markSaved),
 
-                        confidence:
-                          1,
+            printedFields:
+              current.printedFields.map(markSaved),
 
-                        needsReview:
-                          false,
-
-                        status:
-                          "Accepted",
-
-                        originalValue:
-                          field.value,
-                      }
-                    : field
+            lineItems:
+              current.lineItems.map((item) =>
+                savedPositions.has(item.position)
+                  ? {
+                      ...item,
+                      confidence: 1,
+                      originalCells: item.cells,
+                    }
+                  : item
               ),
           };
         }
@@ -1617,24 +1810,57 @@ function App() {
 
             <div className="review-columns">
 
-              <ExtractedFields
+              <div className="review-extracted">
 
-                fields={
-                  extractedFields
-                }
+                <ExtractedFields
 
-                onFieldChange={
-                  updateField
-                }
+                  fields={
+                    extractedFields
+                  }
 
-                sourceEngine={
-                  selectedDocument
-                    ?.sourceEngine
-                }
+                  onFieldChange={
+                    updateField
+                  }
 
-              />
+                  sourceEngine={
+                    selectedDocument
+                      ?.sourceEngine
+                  }
 
-              <div>
+                  documentName={
+                    selectedDocument
+                      ?.name
+                  }
+
+                />
+
+                {selectedDocument && (
+                  <>
+                    <PrintedFields
+                      fields={
+                        selectedDocument.printedFields
+                      }
+                      onFieldChange={
+                        updatePrintedField
+                      }
+                    />
+
+                    <LineItems
+                      items={
+                        selectedDocument.lineItems
+                      }
+                      onItemChange={
+                        updateLineItem
+                      }
+                    />
+                  </>
+                )}
+
+              </div>
+
+              {/* Stays in view while the extracted side scrolls, so
+                  every value can be checked against the original. */}
+              <div className="review-original">
 
                 <DocumentPreview
 
@@ -1659,6 +1885,10 @@ function App() {
 
             <ReviewerCorrection
 
+              pendingChanges={
+                pendingChanges
+              }
+
               field={
                 reviewField
               }
@@ -1667,8 +1897,8 @@ function App() {
                 handleSaveCorrection
               }
 
-              pendingCount={
-                editedFields.length
+              onDiscard={
+                discardChanges
               }
 
               saving={

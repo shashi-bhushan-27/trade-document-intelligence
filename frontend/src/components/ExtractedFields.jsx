@@ -1,5 +1,5 @@
-import ConfidenceText from "./ConfidenceText";
 import FieldSuggestionInput from "./FieldSuggestionInput";
+import OcrRead from "./OcrRead";
 
 /*
   source_engine is "<path>+<model>" (e.g. "ocr_text+openai/gpt-oss-120b",
@@ -28,39 +28,11 @@ function describeSource(sourceEngine) {
 }
 
 
-function OcrRead({ ocrRead }) {
-  if (!ocrRead) {
-    return (
-      <span
-        className="ocr-read-missing"
-        title="This value does not appear in the OCR text - it was read from the image, or entered by a reviewer."
-      >
-        Not in OCR text
-      </span>
-    );
-  }
-
-  return (
-    <div className="ocr-read">
-      <span className="ocr-read-text">
-        <ConfidenceText
-          text={ocrRead.text}
-          charConfidences={ocrRead.charConfidences}
-        />
-      </span>
-      <span className="ocr-read-stats">
-        {Math.round(ocrRead.confidence * 100)}% · lowest char{" "}
-        {Math.round(ocrRead.minCharConfidence * 100)}%
-      </span>
-    </div>
-  );
-}
-
-
 export default function ExtractedFields({
   fields = [],
   onFieldChange,
   sourceEngine = null,
+  documentName = null,
 }) {
   const source = describeSource(sourceEngine);
 
@@ -68,13 +40,14 @@ export default function ExtractedFields({
     <section className="panel">
 
       <div className="section-title">
-        Extracted fields — supplier invoice
+        Key fields{documentName ? ` — ${documentName}` : ""}
       </div>
 
       <div className="section-description">
-        Confidence is how sure extraction is of each value; OCR read is
-        how clearly those characters were recognized. Fields below the
-        review threshold need a reviewer.
+        The fields cross-document checks rely on. Confidence is how sure
+        extraction is of each value; OCR read is how clearly those
+        characters were recognized. Every value can be edited; fields
+        below the review threshold need a reviewer.
       </div>
 
       {source && (
@@ -136,7 +109,14 @@ export default function ExtractedFields({
 
                     <td>
 
-                      {needsReview ? (
+                      <div className="field-with-adornment">
+
+                        {field.currency && (
+                          <span className="field-adornment">
+                            {field.currency === "INR" ? "₹" : field.currency}
+                          </span>
+                        )}
+
                         <FieldSuggestionInput
                           fieldKey={field.key}
                           label={field.label}
@@ -148,9 +128,14 @@ export default function ExtractedFields({
                             )
                           }
                         />
-                      ) : (
-                        field.value
-                      )}
+
+                        {field.unit && (
+                          <span className="field-adornment">
+                            {field.unit}
+                          </span>
+                        )}
+
+                      </div>
 
                     </td>
 

@@ -37,3 +37,21 @@ export function formatFieldLabel(key = "") {
     .replace(/_/g, " ")
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
+
+
+// A line item's cells, in table order (backend/crud.py:LINE_ITEM_COLUMNS).
+export const LINE_ITEM_COLUMNS = [
+  { key: "description", label: "Description" },
+  { key: "hsn_code", label: "HSN" },
+  { key: "quantity", label: "Qty" },
+  { key: "unit", label: "Unit" },
+  { key: "rate", label: "Rate" },
+  { key: "amount", label: "Amount" },
+];
+
+
+export function changedLineItemColumns(item) {
+  return LINE_ITEM_COLUMNS
+    .map((column) => column.key)
+    .filter((key) => item.cells[key] !== item.originalCells[key]);
+}
