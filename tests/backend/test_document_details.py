@@ -171,6 +171,55 @@ def test_validation_sees_only_key_fields(db_session, processed_document):
     assert set(payload["supplier_invoice"]["fields"]) == {"invoice_number"}
 
 
+def test_failed_document_can_still_be_opened(client, db_session):
+    document = crud.create_document(
+        db_session,
+        DocumentCreate(
+            document_id="DOC-F", document_type="invoice",
+            source=DocumentSource(filename="bill.pdf", file_type="application/pdf"),
+        ),
+    )
+    crud.mark_document_failed(db_session, document, message="processing failed: PdfStreamError")
+
+    response = client.get("/documents/DOC-F")
+
+    assert response.status_code == 200
+    assert (response.json()["status"], response.json()["ocr"]) == ("failed", None)
+
+
+JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 64
+
+
+def test_jpeg_named_pdf_is_stored_as_a_jpeg(client, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(main, "process_document_background", lambda *args: None)
+
+    response = client.post(
+        "/documents/upload",
+        files={"file": ("bill.pdf", JPEG_BYTES, "application/pdf")},
+        data={"document_id": "DOC-J", "document_type": "invoice"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["file_path"].endswith(".jpg")
+    assert body["file_type"] == "image/jpeg"
+    assert (tmp_path / body["file_path"]).read_bytes() == JPEG_BYTES
+
+
+def test_unreadable_upload_is_rejected(client, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    response = client.post(
+        "/documents/upload",
+        files={"file": ("bill.pdf", b"hello, not a document", "application/pdf")},
+        data={"document_id": "DOC-X", "document_type": "invoice"},
+    )
+
+    assert response.status_code == 400
+    assert not any((tmp_path / "uploads").iterdir())
+
+
 def test_migration_adds_the_new_columns_to_an_existing_database(tmp_path):
     # A document_fields table as it was before printed fields existed.
     engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")

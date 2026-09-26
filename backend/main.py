@@ -368,6 +368,13 @@ def route_extraction(
 # UPLOAD DOCUMENT
 # --------------------------------------------------
 
+REAL_CONTENT_TYPES = {
+    ".pdf": "application/pdf",
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
+}
+
+
 @app.post("/documents/upload")
 def upload_document(
     background_tasks: BackgroundTasks,
@@ -445,6 +452,28 @@ def upload_document(
             buffer
         )
 
+    # Trust the bytes, not the name: a JPEG saved as ".pdf" (phone apps
+    # and scanners do this) would otherwise be sent to the PDF reader and
+    # to Gemini as a PDF. Store it under its real type.
+    actual_extension = ocr.sniff_extension(str(file_path))
+
+    if actual_extension is None:
+        file_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400,
+            detail="The file is not a readable PDF, JPG or PNG"
+        )
+
+    claimed_extension = ".jpg" if file_extension == ".jpeg" else file_extension
+    content_type = file.content_type
+
+    if actual_extension != claimed_extension:
+        corrected_path = file_path.with_suffix(actual_extension)
+        file_path.replace(corrected_path)
+        file_path = corrected_path
+        file_extension = actual_extension
+        content_type = REAL_CONTENT_TYPES[actual_extension]
+
     # --------------------------------------------------
     # TRANSACTION
     # --------------------------------------------------
@@ -492,7 +521,7 @@ def upload_document(
 
         source=DocumentSource(
             filename=file.filename,
-            file_type=file.content_type or file_extension
+            file_type=content_type or file_extension
         ),
 
         file_path=str(file_path),
@@ -641,7 +670,9 @@ def process_document_background(
 # --------------------------------------------------
 
 def _serialize_ocr(document, include_char_confidences: bool):
-    if document.raw_ocr_text is None:
+    # A failed document holds its error message in raw_ocr_text and has no
+    # OCR confidence: there is no OCR to report (its status says "failed").
+    if document.raw_ocr_text is None or document.ocr_confidence is None:
         return None
 
     char_confidences = json.loads(document.ocr_char_confidences or "[]")

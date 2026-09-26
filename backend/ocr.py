@@ -50,6 +50,26 @@ def _run_paddle_ocr(file_path: str) -> OCRResult:
     )
 
 
+_SIGNATURES = (
+    (b"%PDF", ".pdf"),
+    (b"\xff\xd8\xff", ".jpg"),
+    (b"\x89PNG\r\n\x1a\n", ".png"),
+)
+
+
+def sniff_extension(file_path: str) -> str | None:
+    """The file's real type from its first bytes (".pdf", ".jpg", ".png"),
+    or None if unrecognised. Phone apps and scanners sometimes save a JPEG
+    under a .pdf name."""
+    with open(file_path, "rb") as handle:
+        head = handle.read(1024)
+    for signature, extension in _SIGNATURES:
+        # PDFs may carry a few junk bytes before the header.
+        if head.startswith(signature) or (extension == ".pdf" and signature in head):
+            return extension
+    return None
+
+
 def _embedded_pdf_text(file_path: str) -> str:
     reader = pypdf.PdfReader(file_path)
 
@@ -75,7 +95,7 @@ def run_ocr(file_path: str) -> OCRResult:
     OCR. Scanned PDFs and images go through preprocessing + PaddleOCR.
     """
 
-    if Path(file_path).suffix.lower() == ".pdf":
+    if Path(file_path).suffix.lower() == ".pdf" and sniff_extension(file_path) == ".pdf":
         direct_text = _embedded_pdf_text(file_path)
 
         if direct_text:
