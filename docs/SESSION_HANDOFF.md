@@ -11,7 +11,9 @@ Last updated: 2026-09-26.
   Work there, not in the main checkout (`D:\trade-document-intelligence`, branch
   `main`, kept clean).
 - **GitHub:** `shashi-bhushan-27/trade-document-intelligence`. PR #11 and PR #12
-  are **merged**. Everything after them goes in a **new PR** from the same branch.
+  are **merged**. The full-document extraction + HSN item suggestions work is
+  **PR #13** (open): https://github.com/shashi-bhushan-27/trade-document-intelligence/pull/13
+  — push further commits on this branch to update it; if #13 is merged, open a new PR.
 - **Do not modify** `D:\trade-document-intelligence\Samunnati-Document-Intelligence Final\`
   (a separate reference build the user asked us to only analyse; it's untracked in
   the main checkout). Its `.env` holds secrets — don't read it.
