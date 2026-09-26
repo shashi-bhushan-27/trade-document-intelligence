@@ -21,6 +21,14 @@ WEIGHT_TOLERANCE_PERCENT = float(
     os.getenv("WEIGHT_TOLERANCE_PERCENT", "2.0")
 )
 
+# Router threshold for the OCR -> Gemini vision fallback (see main.py's
+# route_extraction()). Distinct from CONFIDENCE_THRESHOLD above, which gates
+# whether an already-extracted field needs human review - this one decides
+# which extraction path runs in the first place, before any field exists.
+OCR_FALLBACK_CONFIDENCE_THRESHOLD = float(
+    os.getenv("OCR_FALLBACK_CONFIDENCE_THRESHOLD", "0.55")
+)
+
 if not DATABASE_URL:
     raise ValueError("DATABASE_URL is not set in the .env file")
 

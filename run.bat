@@ -13,6 +13,14 @@ if not exist "frontend\node_modules" (
     exit /b 1
 )
 
+echo Updating database schema...
+python -m backend.init_db
+if errorlevel 1 (
+    echo Database schema update failed. See the error above.
+    pause
+    exit /b 1
+)
+
 echo Starting backend on http://127.0.0.1:8000 ...
 start "Trade Doc Backend" cmd /k "cd /d "%~dp0" && python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000"
 

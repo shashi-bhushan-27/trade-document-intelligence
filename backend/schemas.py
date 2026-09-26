@@ -29,6 +29,7 @@ class DocumentCreate(BaseModel):
     ocr: Optional[OCRData] = None
     fields: Dict[str, FieldData] = {}
     status: str = "processing"
+    source_engine: Optional[str] = None
 
 
 class DocumentResponse(BaseModel):
@@ -39,6 +40,7 @@ class DocumentResponse(BaseModel):
     ocr: Optional[OCRData]
     fields: Dict[str, FieldData]
     status: str
+    source_engine: Optional[str] = None
 
 
 class CorrectionCreate(BaseModel):

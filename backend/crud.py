@@ -68,10 +68,52 @@ def create_document(
             if document_data.ocr
             else None
         ),
-        status=document_data.status
+        status=document_data.status,
+        source_engine=document_data.source_engine
     )
 
     db.add(document)
+    db.commit()
+    db.refresh(document)
+
+    return document
+
+
+def update_document_after_processing(
+    db: Session,
+    document,
+    raw_ocr_text: str,
+    ocr_confidence: float,
+    source_engine: str,
+    status: str
+):
+    """
+    Fill in a document's OCR/processing results once the background
+    OCR + extraction job (dispatched from the upload endpoint) has
+    finished. The row itself already exists, created synchronously
+    at upload time with status="processing".
+    """
+
+    document.raw_ocr_text = raw_ocr_text
+    document.ocr_confidence = ocr_confidence
+    document.source_engine = source_engine
+    document.status = status
+
+    db.commit()
+    db.refresh(document)
+
+    return document
+
+
+def mark_document_failed(db: Session, document, message: str):
+    """
+    Record that background processing failed, so the reviewer sees
+    a clear status instead of a document stuck at "processing".
+    """
+
+    document.status = "failed"
+    document.raw_ocr_text = message
+
     db.commit()
     db.refresh(document)
 
@@ -269,3 +311,62 @@ def create_correction(
         db.refresh(field)
 
     return correction
+
+
+# --------------------------------------------------
+# MASTER VALUES (correction-derived suggestions)
+# --------------------------------------------------
+
+def upsert_master_value(
+    db: Session,
+    field_name: str,
+    value: str,
+    entity_name: str = None
+):
+    """
+    Record a known-good value for a field, so it can be offered as a
+    suggestion the next time a similar (possibly mistyped) value is
+    extracted. Safe to call repeatedly with the same value - it is
+    a no-op once the value is already known for that field.
+    """
+
+    if not value or not value.strip():
+        return None
+
+    value = value.strip()
+
+    existing = (
+        db.query(models.MasterValue)
+        .filter(
+            models.MasterValue.field_name == field_name,
+            models.MasterValue.value == value
+        )
+        .first()
+    )
+
+    if existing:
+        if entity_name and not existing.entity_name:
+            existing.entity_name = entity_name
+            db.commit()
+        return existing
+
+    master_value = models.MasterValue(
+        field_name=field_name,
+        value=value,
+        entity_name=entity_name,
+        source="correction"
+    )
+
+    db.add(master_value)
+    db.commit()
+    db.refresh(master_value)
+
+    return master_value
+
+
+def get_master_values_for_field(db: Session, field_name: str):
+    return (
+        db.query(models.MasterValue)
+        .filter(models.MasterValue.field_name == field_name)
+        .all()
+    )

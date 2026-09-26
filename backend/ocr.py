@@ -1,65 +1,39 @@
-import os
+import pypdf
 
-import pytesseract
-
-from PIL import Image
-
-from pypdf import PdfReader
-
-import fitz
+from ocr.main import process_document as _paddle_process_document
 
 
-# Tesseract installation path. Defaults to the standard
-# Windows install location; override with the TESSERACT_CMD
-# env var when Tesseract is installed elsewhere.
-pytesseract.pytesseract.tesseract_cmd = os.getenv(
-    "TESSERACT_CMD",
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-)
+def _run_paddle_ocr(file_path: str):
+    """Run the shared OCR pipeline (ocr/main.py: preprocessing +
+    PaddleOCR, with per-page confidence) and reduce its richer
+    per-document payload to the (text, confidence) tuple callers here
+    expect. document_id/transaction_id are only used by that pipeline
+    to label its own output dict, not for OCR logic, so they are not
+    needed by this thin caller.
+    """
+
+    result = _paddle_process_document(
+        file_path=file_path,
+        document_id="",
+        transaction_id="",
+    )
+
+    ocr_data = result.get("ocr", {})
+
+    return (
+        ocr_data.get("raw_text", ""),
+        float(ocr_data.get("ocr_confidence", 0.0)),
+    )
 
 
 def extract_text_and_confidence_from_image(file_path: str):
     """
-    Extract text from an image using Tesseract OCR
-    and calculate the average OCR confidence.
+    Extract text from an image using the shared OCR pipeline
+    (preprocessing + PaddleOCR), which reports a real per-page
+    confidence score instead of Tesseract's per-word average.
     """
 
-    image = Image.open(file_path)
-
-    data = pytesseract.image_to_data(
-        image,
-        output_type=pytesseract.Output.DICT
-    )
-
-    text_parts = []
-    confidence_values = []
-
-    for i in range(len(data["text"])):
-
-        text = data["text"][i].strip()
-        confidence = data["conf"][i]
-
-        if text:
-            text_parts.append(text)
-
-            try:
-                confidence = float(confidence)
-
-                if confidence >= 0:
-                    confidence_values.append(confidence)
-
-            except ValueError:
-                pass
-
-    extracted_text = " ".join(text_parts).strip()
-
-    if confidence_values:
-        average_confidence = sum(confidence_values) / len(confidence_values)
-        average_confidence = average_confidence / 100
-    else:
-        average_confidence = 0.0
-
-    return extracted_text, average_confidence
+    return _run_paddle_ocr(file_path)
 
 
 def extract_text_from_image(file_path: str) -> str:
@@ -76,12 +50,14 @@ def extract_text_and_confidence_from_pdf(file_path: str):
     """
     Extract text and OCR confidence from a PDF.
 
-    First tries normal PDF text extraction.
+    First tries normal PDF text extraction: a PDF with an embedded
+    text layer is exact, so it's always preferred over OCR.
 
-    If no text is found, uses Tesseract OCR on PDF pages.
+    If no embedded text is found (a scanned PDF), the pages are OCR'd
+    through the shared preprocessing + PaddleOCR pipeline.
     """
 
-    reader = PdfReader(file_path)
+    reader = pypdf.PdfReader(file_path)
 
     extracted_text = []
 
@@ -98,62 +74,8 @@ def extract_text_and_confidence_from_pdf(file_path: str):
     if direct_text:
         return direct_text, 1.0
 
-    # Otherwise, use OCR for scanned PDF.
-    ocr_text = []
-    confidence_values = []
-
-    pdf_document = fitz.open(file_path)
-
-    for page in pdf_document:
-
-        pixmap = page.get_pixmap(
-            matrix=fitz.Matrix(2, 2)
-        )
-
-        image = Image.frombytes(
-            "RGB",
-            [pixmap.width, pixmap.height],
-            pixmap.samples
-        )
-
-        data = pytesseract.image_to_data(
-            image,
-            output_type=pytesseract.Output.DICT
-        )
-
-        page_text = []
-
-        for i in range(len(data["text"])):
-
-            text = data["text"][i].strip()
-            confidence = data["conf"][i]
-
-            if text:
-                page_text.append(text)
-
-                try:
-                    confidence = float(confidence)
-
-                    if confidence >= 0:
-                        confidence_values.append(confidence)
-
-                except ValueError:
-                    pass
-
-        if page_text:
-            ocr_text.append(" ".join(page_text))
-
-    pdf_document.close()
-
-    final_text = "\n\n".join(ocr_text).strip()
-
-    if confidence_values:
-        average_confidence = sum(confidence_values) / len(confidence_values)
-        average_confidence = average_confidence / 100
-    else:
-        average_confidence = 0.0
-
-    return final_text, average_confidence
+    # Otherwise, it's a scanned PDF - OCR it.
+    return _run_paddle_ocr(file_path)
 
 
 def extract_text_from_pdf(file_path: str) -> str:
