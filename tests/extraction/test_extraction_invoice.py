@@ -11,6 +11,7 @@ EXPECTED_INVOICE = {
     "invoice_date": "2026-09-10",
     "po_number": "PO-88214",
     "supplier_name": "Meridian Steel Works Pvt Ltd",
+    "supplier_gstin": "27AABCM1234K1ZM",
     "buyer_name": "Harbour Logistics Pvt Ltd",
     "item": "Hot Rolled Steel Coils 3mm",
     "quantity": 120,
@@ -102,6 +103,31 @@ def test_amount_and_quantity_are_returned_as_numbers(sample):
 
     assert isinstance(result.fields["quantity"].value, (int, float))
     assert isinstance(result.fields["invoice_amount"].value, (int, float))
+
+
+def test_supplier_gstin_is_distinguished_from_the_buyers(sample):
+    # invoice_normal prints a bare "GSTIN:" for both parties; the supplier's
+    # must be the one attached to the field, not flagged as conflicting.
+    result = extract_document(sample("invoice_normal"))
+
+    gstin = result.fields["supplier_gstin"]
+    assert gstin.value == "27AABCM1234K1ZM"
+    assert gstin.reason is None
+
+
+def test_gstin_with_a_bad_check_digit_is_flagged_not_rejected():
+    # The rules only ground a value against the OCR text; format/checksum
+    # validity is a separate, lower-confidence signal rather than a reason
+    # to drop the value outright (OCR noise on one character is common).
+    result = extract_document(
+        "TAX INVOICE\n\nSupplier: Acme Exports\nGSTIN: 27AABCM1234K1Z9\n"
+        "Invoice No: INV-99\nTotal Amount: 500.00\n"
+    )
+
+    gstin = result.fields["supplier_gstin"]
+    assert gstin.value == "27AABCM1234K1Z9"
+    assert gstin.reason is FieldReason.INVALID_FORMAT
+    assert gstin.confidence < 0.6
 
 
 def test_plain_text_input_is_accepted():

@@ -114,6 +114,7 @@ class InvoiceExtraction(BaseModel):
     invoice_date: ExtractedField = Field(default_factory=ExtractedField.missing)
     po_number: ExtractedField = Field(default_factory=ExtractedField.missing)
     supplier_name: ExtractedField = Field(default_factory=ExtractedField.missing)
+    supplier_gstin: ExtractedField = Field(default_factory=ExtractedField.missing)
     buyer_name: ExtractedField = Field(default_factory=ExtractedField.missing)
     item: ExtractedField = Field(default_factory=ExtractedField.missing)
     quantity: ExtractedField = Field(default_factory=ExtractedField.missing)
@@ -129,6 +130,7 @@ class EWayBillExtraction(BaseModel):
     invoice_number: ExtractedField = Field(default_factory=ExtractedField.missing)
     vehicle_number: ExtractedField = Field(default_factory=ExtractedField.missing)
     supplier: ExtractedField = Field(default_factory=ExtractedField.missing)
+    supplier_gstin: ExtractedField = Field(default_factory=ExtractedField.missing)
     recipient: ExtractedField = Field(default_factory=ExtractedField.missing)
     goods_description: ExtractedField = Field(default_factory=ExtractedField.missing)
 

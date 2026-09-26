@@ -1,5 +1,6 @@
 from fastapi import (
     FastAPI,
+    BackgroundTasks,
     Depends,
     HTTPException,
     UploadFile,
@@ -7,16 +8,31 @@ from fastapi import (
     Form
 )
 
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+
 from sqlalchemy.orm import Session
 
+from rapidfuzz import fuzz, process
+
+import logging
 import shutil
 from pathlib import Path
 
-from backend.database import get_db
+from backend.database import (
+    get_db,
+    SessionLocal,
+    CONFIDENCE_THRESHOLD,
+    OCR_FALLBACK_CONFIDENCE_THRESHOLD
+)
 from backend import crud
 from backend import validation
 from backend import ocr
-from backend import extraction
+
+from extraction.extractor import extract_document
+from extraction.gemini import extract_from_image as gemini_extract_from_image
+from extraction.llm import LLMError
+from extraction.schemas import ExtractionResult, ExtractionStatus
 
 from backend.schemas import (
     DocumentCreate,
@@ -38,6 +54,21 @@ app = FastAPI(
     title="Trade Document Intelligence API",
     description="Backend API for OCR and trade document processing",
     version="1.0.0"
+)
+
+logger = logging.getLogger(__name__)
+
+# Allow the Vite dev server to call this API from a
+# different origin during local development.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"]
 )
 
 
@@ -111,6 +142,19 @@ def create_document(
         transaction_db_id
     )
 
+    if document_data.fields:
+
+        crud.create_document_fields(
+            db,
+            document,
+            {
+                field_name: field_data.model_dump()
+                for field_name, field_data in document_data.fields.items()
+            }
+        )
+
+        db.refresh(document)
+
     return {
         "document_id": document.document_id,
         "transaction_id": document_data.transaction_id,
@@ -141,11 +185,86 @@ def create_document(
 
 
 # --------------------------------------------------
+# FIELD EXTRACTION + SMART ROUTING
+#
+# extract_document() (extraction/extractor.py) is the shared
+# LLM+rules extractor also used outside the backend. It always
+# returns a full field set per document type, including fields
+# it could not find, each with a confidence score and a reason.
+# We keep every field (not just found ones) so the reviewer
+# dashboard can show what is missing, not just what was found.
+#
+# route_extraction() decides, per document, whether the OCR text
+# was trustworthy enough to extract from directly (the common,
+# cheap path) or whether the document should instead go through
+# Gemini's vision fallback: sent the original image directly, so
+# a handwritten or badly scanned document is read the way a
+# person would rather than inheriting the OCR engine's mistakes.
+# --------------------------------------------------
+
+def _fields_from_result(result: ExtractionResult) -> dict:
+    return {
+        name: {
+            "value": field.value,
+            "confidence": field.confidence
+        }
+        for name, field in result.fields.items()
+    }
+
+
+def route_extraction(
+    raw_ocr_text: str,
+    ocr_confidence: float,
+    document_type: str,
+    file_path: str
+) -> tuple[dict, str]:
+    """
+    Extract fields for one document, routing to the Gemini vision
+    fallback when the OCR text can't be trusted.
+
+    Returns (fields, source_engine) - source_engine is stored on the
+    document for provenance (and for a future training-data export).
+    """
+
+    text_result = extract_document(raw_ocr_text, document_type)
+
+    needs_fallback = (
+        (ocr_confidence or 0.0) < OCR_FALLBACK_CONFIDENCE_THRESHOLD
+        or text_result.extraction_status is ExtractionStatus.FAILED
+    )
+
+    if needs_fallback:
+        try:
+            vision_result = gemini_extract_from_image(file_path, document_type)
+
+            if vision_result.extraction_status is not ExtractionStatus.FAILED:
+                return _fields_from_result(vision_result), "gemini_vision"
+
+        except LLMError as error:
+            logger.warning(
+                "vision fallback unavailable for %s (%s), keeping OCR-text result",
+                document_type,
+                type(error).__name__
+            )
+
+    # rules_only_extraction is added to warnings whenever no LLM client was
+    # available/usable (see extraction/extractor.py), so the label reflects
+    # what actually produced these fields rather than what was attempted.
+    text_engine = (
+        "ocr_text_rules_only"
+        if "rules_only_extraction" in text_result.warnings
+        else "ocr_text+gemini"
+    )
+    return _fields_from_result(text_result), text_engine
+
+
+# --------------------------------------------------
 # UPLOAD DOCUMENT
 # --------------------------------------------------
 
 @app.post("/documents/upload")
 def upload_document(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     document_id: str = Form(...),
     transaction_id: str = Form(None),
@@ -206,33 +325,18 @@ def upload_document(
         exist_ok=True
     )
 
-    file_path = upload_directory / file.filename
+    # Prefix with document_id so two uploads that happen to share
+    # an original filename don't overwrite each other on disk.
+    file_path = (
+        upload_directory
+        / f"{document_id}_{file.filename}"
+    )
 
     with open(file_path, "wb") as buffer:
 
         shutil.copyfileobj(
             file.file,
             buffer
-        )
-
-    # --------------------------------------------------
-    # OCR
-    # --------------------------------------------------
-
-    if file_extension == ".pdf":
-
-        raw_ocr_text, ocr_confidence = (
-            ocr.extract_text_and_confidence_from_pdf(
-                str(file_path)
-            )
-        )
-
-    else:
-
-        raw_ocr_text, ocr_confidence = (
-            ocr.extract_text_and_confidence_from_image(
-                str(file_path)
-            )
         )
 
     # --------------------------------------------------
@@ -257,8 +361,22 @@ def upload_document(
 
         transaction_db_id = transaction.id
 
+        # Re-uploading a type that already exists for this
+        # transaction replaces it, rather than adding another
+        # document of the same type alongside it.
+        crud.delete_documents_by_transaction_and_type(
+            db,
+            transaction_db_id,
+            document_type
+        )
+
     # --------------------------------------------------
     # DOCUMENT DATA
+    #
+    # Created immediately with status="processing" and no OCR/fields
+    # yet - the slow work (OCR, then extraction/routing, each of
+    # which may call an external model) happens in the background
+    # task dispatched below, so the upload request returns quickly.
     # --------------------------------------------------
 
     document_data = DocumentCreate(
@@ -273,19 +391,10 @@ def upload_document(
 
         file_path=str(file_path),
 
-        ocr=OCRData(
-            raw_text=raw_ocr_text,
-            ocr_confidence=ocr_confidence
-        ),
-
         fields={},
 
         status="processing"
     )
-
-    # --------------------------------------------------
-    # SAVE DOCUMENT + OCR
-    # --------------------------------------------------
 
     document = crud.create_document(
         db,
@@ -294,137 +403,146 @@ def upload_document(
     )
 
     # --------------------------------------------------
-    # FIELD EXTRACTION
+    # BACKGROUND PROCESSING
     # --------------------------------------------------
 
-    extracted_fields = {}
-
-    if document_type.lower() == "invoice":
-
-        extracted_fields = (
-            extraction.extract_invoice_fields(
-                raw_ocr_text
-            )
-        )
-
-    elif document_type.lower() in [
-        "eway_bill",
-        "e-way_bill",
-        "e-way bill"
-    ]:
-
-        extracted_fields = (
-            extraction.extract_eway_bill_fields(
-                raw_ocr_text
-            )
-        )
-
-    elif document_type.lower() == "grn":
-
-        extracted_fields = (
-            extraction.extract_grn_fields(
-                raw_ocr_text
-            )
-        )
-
-    # --------------------------------------------------
-    # SAVE EXTRACTED FIELDS
-    # --------------------------------------------------
-
-    if extracted_fields:
-
-        crud.create_document_fields(
-            db,
-            document,
-            extracted_fields
-        )
-
-    # --------------------------------------------------
-    # CONFIDENCE-BASED REVIEW STATUS
-    # --------------------------------------------------
-
-    from backend.database import CONFIDENCE_THRESHOLD
-
-    low_confidence_fields = []
-
-    for field_name, field_data in extracted_fields.items():
-
-        confidence = field_data.get("confidence")
-
-        if (
-            confidence is not None
-            and confidence < CONFIDENCE_THRESHOLD
-        ):
-
-            low_confidence_fields.append(
-                field_name
-            )
-
-    if low_confidence_fields:
-
-        document.status = "needs_review"
-
-    else:
-
-        document.status = "processed"
-
-    db.commit()
-    db.refresh(document)
+    background_tasks.add_task(
+        process_document_background,
+        document_id,
+        str(file_path),
+        file_extension,
+        document_type
+    )
 
     # --------------------------------------------------
     # RESPONSE
     # --------------------------------------------------
 
     return {
-        "message": (
-            "Document uploaded, OCR completed "
-            "and fields extracted successfully"
-        ),
+        "message": "Document uploaded, processing started",
         "document_id": document.document_id,
         "transaction_id": transaction_id,
         "document_type": document.document_type,
         "filename": document.filename,
         "file_type": document.file_type,
         "file_path": document.file_path,
-        "ocr_confidence": document.ocr_confidence,
-        "ocr_text": document.raw_ocr_text,
-        "extracted_fields": extracted_fields,
         "status": document.status
     }
 
 
 # --------------------------------------------------
-# GET DOCUMENT
+# BACKGROUND PROCESSING: OCR -> ROUTE -> EXTRACT -> SAVE
+#
+# Runs after the upload response has already been sent. Uses its own
+# DB session, since the request-scoped one from Depends(get_db) is
+# closed once the request finishes.
 # --------------------------------------------------
 
-@app.get(
-    "/documents/{document_id}",
-    response_model=DocumentResponse
-)
-def get_document(
+def process_document_background(
     document_id: str,
-    db: Session = Depends(get_db)
-):
+    file_path: str,
+    file_extension: str,
+    document_type: str
+) -> None:
 
-    document = crud.get_document(
-        db,
-        document_id
-    )
+    db = SessionLocal()
 
-    if document is None:
+    try:
+        document = crud.get_document(db, document_id)
 
-        raise HTTPException(
-            status_code=404,
-            detail="Document not found"
+        if document is None:
+            logger.warning(
+                "document %s vanished before background processing ran",
+                document_id
+            )
+            return
+
+        if file_extension == ".pdf":
+
+            raw_ocr_text, ocr_confidence = (
+                ocr.extract_text_and_confidence_from_pdf(file_path)
+            )
+
+        else:
+
+            raw_ocr_text, ocr_confidence = (
+                ocr.extract_text_and_confidence_from_image(file_path)
+            )
+
+        extracted_fields, source_engine = route_extraction(
+            raw_ocr_text,
+            ocr_confidence,
+            document_type,
+            file_path
         )
 
+        crud.update_document_after_processing(
+            db,
+            document,
+            raw_ocr_text=raw_ocr_text,
+            ocr_confidence=ocr_confidence,
+            source_engine=source_engine,
+            status="processing"
+        )
+
+        if extracted_fields:
+
+            crud.create_document_fields(
+                db,
+                document,
+                extracted_fields
+            )
+
+        low_confidence_fields = [
+            field_name
+            for field_name, field_data in extracted_fields.items()
+            if (
+                field_data.get("confidence") is not None
+                and field_data["confidence"] < CONFIDENCE_THRESHOLD
+            )
+        ]
+
+        document.status = "needs_review" if low_confidence_fields else "processed"
+        db.commit()
+
+    except Exception as error:
+
+        logger.exception(
+            "background processing failed for document %s",
+            document_id
+        )
+
+        db.rollback()
+
+        document = crud.get_document(db, document_id)
+
+        if document is not None:
+            crud.mark_document_failed(
+                db,
+                document,
+                message=f"processing failed: {type(error).__name__}"
+            )
+
+    finally:
+        db.close()
+
+
+# --------------------------------------------------
+# SERIALIZATION HELPERS
+# --------------------------------------------------
+
+def serialize_document(document, transaction_id: str | None = None):
     return {
         "document_id": document.document_id,
 
         "transaction_id": (
-            document.transaction.transaction_id
-            if document.transaction
-            else None
+            transaction_id
+            if transaction_id is not None
+            else (
+                document.transaction.transaction_id
+                if document.transaction
+                else None
+            )
         ),
 
         "document_type": document.document_type,
@@ -453,8 +571,115 @@ def get_document(
             for field in document.fields
         },
 
-        "status": document.status
+        "status": document.status,
+        "source_engine": document.source_engine
     }
+
+
+def serialize_transaction(transaction):
+    return {
+        "transaction_id": transaction.transaction_id,
+        "status": transaction.status,
+
+        "documents": [
+            serialize_document(
+                document,
+                transaction_id=transaction.transaction_id
+            )
+            for document in transaction.documents
+        ]
+    }
+
+
+# --------------------------------------------------
+# GET DOCUMENT
+# --------------------------------------------------
+
+@app.get(
+    "/documents/{document_id}",
+    response_model=DocumentResponse
+)
+def get_document(
+    document_id: str,
+    db: Session = Depends(get_db)
+):
+
+    document = crud.get_document(
+        db,
+        document_id
+    )
+
+    if document is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    return serialize_document(document)
+
+
+# --------------------------------------------------
+# GET DOCUMENT FILE
+# --------------------------------------------------
+
+@app.get("/documents/{document_id}/file")
+def get_document_file(
+    document_id: str,
+    db: Session = Depends(get_db)
+):
+
+    document = crud.get_document(
+        db,
+        document_id
+    )
+
+    if document is None:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    if (
+        not document.file_path
+        or not Path(document.file_path).exists()
+    ):
+
+        raise HTTPException(
+            status_code=404,
+            detail="Source file not found"
+        )
+
+    # inline, not attachment: the review UI embeds this in an <iframe>
+    # (PDF) / <img>, and "attachment" makes the browser download a PDF
+    # instead of rendering it in the side-by-side preview.
+    return FileResponse(
+        document.file_path,
+        media_type=document.file_type or None,
+        filename=document.filename,
+        content_disposition_type="inline"
+    )
+
+
+# --------------------------------------------------
+# LIST TRANSACTIONS
+# --------------------------------------------------
+
+@app.get(
+    "/transactions",
+    response_model=list[TransactionResponse]
+)
+def list_transactions(
+    db: Session = Depends(get_db)
+):
+
+    transactions = crud.get_all_transactions(db)
+
+    return [
+        serialize_transaction(transaction)
+        for transaction in transactions
+    ]
 
 
 # --------------------------------------------------
@@ -482,49 +707,7 @@ def get_transaction(
             detail="Transaction not found"
         )
 
-    return {
-        "transaction_id": transaction.transaction_id,
-        "status": transaction.status,
-
-        "documents": [
-
-            {
-                "document_id": document.document_id,
-
-                "transaction_id": transaction.transaction_id,
-
-                "document_type": document.document_type,
-
-                "source": {
-                    "filename": document.filename,
-                    "file_type": document.file_type
-                },
-
-                "ocr": (
-                    {
-                        "raw_text": document.raw_ocr_text,
-                        "ocr_confidence": document.ocr_confidence
-                    }
-                    if document.raw_ocr_text is not None
-                    else None
-                ),
-
-                "fields": {
-                    field.field_name: {
-                        "value": field.field_value,
-                        "confidence": field.confidence,
-                        "unit": field.unit,
-                        "currency": field.currency
-                    }
-                    for field in document.fields
-                },
-
-                "status": document.status
-            }
-
-            for document in transaction.documents
-        ]
-    }
+    return serialize_transaction(transaction)
 
 
 # --------------------------------------------------
@@ -619,6 +802,16 @@ def create_correction(
         original_confidence=field.confidence
     )
 
+    # A human-confirmed value is exactly the kind of "known good" value
+    # worth suggesting the next time a similar one is extracted (e.g. a
+    # GSTIN with one mistyped character).
+    if correction_data.field_name in MASTER_DATA_FIELDS:
+        crud.upsert_master_value(
+            db,
+            field_name=correction_data.field_name,
+            value=correction_data.corrected_value
+        )
+
     return {
         "document_id": document.document_id,
         "field_name": correction.field_name,
@@ -627,5 +820,74 @@ def create_correction(
         "original_confidence": correction.original_confidence,
         "corrected_by": correction.corrected_by,
         "corrected_at": correction.corrected_at
+    }
+
+
+# --------------------------------------------------
+# MASTER VALUE SUGGESTIONS
+#
+# Fuzzy-matches an extracted value (e.g. a GSTIN OCR may have gotten
+# one character wrong) against previously human-confirmed values for
+# that field, so a reviewer can pick the likely-correct one from a
+# dropdown instead of retyping it. The candidate pool is expected to
+# stay small (it only grows from corrections, or a future bulk import),
+# so ranking in Python rather than in the database is simplest.
+#
+# Only reference data that recurs across documents is suggested.
+# Per-document values (invoice/PO/GRN numbers, dates, amounts,
+# quantities) are unique each time, so "similar past values" for them
+# would just be wrong answers that look plausible.
+# --------------------------------------------------
+
+MASTER_DATA_FIELDS = frozenset({
+    "supplier_gstin",
+    "supplier_name",
+    "supplier",
+    "buyer_name",
+    "recipient",
+    "item",
+    "goods_description",
+    "vehicle_number",
+})
+
+
+@app.get("/master-values/suggest")
+def suggest_master_values(
+    field_name: str,
+    query: str,
+    limit: int = 5,
+    db: Session = Depends(get_db)
+):
+
+    if (
+        field_name not in MASTER_DATA_FIELDS
+        or not query
+        or not query.strip()
+    ):
+        return {"suggestions": []}
+
+    candidates = crud.get_master_values_for_field(db, field_name)
+
+    if not candidates:
+        return {"suggestions": []}
+
+    matches = process.extract(
+        query.strip(),
+        {candidate.id: candidate.value for candidate in candidates},
+        scorer=fuzz.WRatio,
+        limit=limit
+    )
+
+    by_id = {candidate.id: candidate for candidate in candidates}
+
+    return {
+        "suggestions": [
+            {
+                "value": by_id[candidate_id].value,
+                "entity_name": by_id[candidate_id].entity_name,
+                "score": round(score, 1)
+            }
+            for _matched_value, score, candidate_id in matches
+        ]
     }
 

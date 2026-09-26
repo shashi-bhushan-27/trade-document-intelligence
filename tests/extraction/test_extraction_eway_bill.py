@@ -9,6 +9,7 @@ EXPECTED_EWAY_BILL = {
     "invoice_number": "INV-2026-0417",
     "vehicle_number": "MH12AB1234",
     "supplier": "Meridian Steel Works Pvt Ltd",
+    "supplier_gstin": "27AABCS9012E1ZL",
     "recipient": "Harbour Logistics Pvt Ltd",
     "goods_description": "Hot Rolled Steel Coils 3mm",
 }

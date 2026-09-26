@@ -1,6 +1,18 @@
+import FieldSuggestionInput from "./FieldSuggestionInput";
+
+const SOURCE_ENGINE_LABELS = {
+  gemini_vision:
+    "Read from the image by Gemini (handwritten / low-confidence fallback)",
+  "ocr_text+gemini":
+    "Extracted from OCR text by Gemini",
+  ocr_text_rules_only:
+    "Extracted from OCR text by rules only (Gemini not configured)",
+};
+
 export default function ExtractedFields({
   fields = [],
   onFieldChange,
+  sourceEngine = null,
 }) {
   return (
     <section className="panel">
@@ -13,6 +25,13 @@ export default function ExtractedFields({
         OCR confidence per field. Fields below
         the confidence threshold require review.
       </div>
+
+      {sourceEngine && (
+        <div className="extraction-source">
+          {SOURCE_ENGINE_LABELS[sourceEngine] ||
+            sourceEngine}
+        </div>
+      )}
 
 
       <div className="table-wrapper">
@@ -69,17 +88,14 @@ export default function ExtractedFields({
                     <td>
 
                       {needsReview ? (
-                        <input
-                          className="field-input"
-                          value={
-                            field.value ?? ""
-                          }
-                          onChange={(
-                            event
-                          ) =>
+                        <FieldSuggestionInput
+                          fieldKey={field.key}
+                          label={field.label}
+                          value={field.value}
+                          onChange={(value) =>
                             onFieldChange(
                               field.key,
-                              event.target.value
+                              value
                             )
                           }
                         />

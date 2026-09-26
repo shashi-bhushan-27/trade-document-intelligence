@@ -29,6 +29,7 @@ class ValueKind(str, Enum):
     TEXT = "text"
     VEHICLE = "vehicle"
     EWAY_NUMBER = "eway_number"
+    GSTIN = "gstin"
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,9 @@ _VEHICLE_PATTERNS = (
     re.compile(r"^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}$"),
     re.compile(r"^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$"),
 )
+
+_GSTIN_PATTERN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+_GSTIN_CHARSET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 _CURRENCY_NOISE = re.compile(r"(?:INR|RS\.?|USD|EUR|₹|\$|€)", re.IGNORECASE)
 _TRAILING_UNIT = re.compile(
@@ -173,6 +177,48 @@ def is_valid_eway_number(value: str) -> bool:
     return bool(re.fullmatch(r"\d{12}", normalize_eway_number(value)))
 
 
+def normalize_gstin(value: str) -> str:
+    """Strip separators and upper-case a GSTIN."""
+    return re.sub(r"[\s\-]", "", str(value)).upper()
+
+
+def _gstin_check_digit(body: str) -> str:
+    """Compute the 15th (check) character for the first 14 GSTIN characters.
+
+    Each character contributes its position in ``_GSTIN_CHARSET`` (0-35),
+    multiplied by a factor alternating 1, 2, 1, 2... from the left, folded
+    back into the 0-35 range (quotient + remainder of a division by 36).
+    The check character is the one that brings the total to a multiple of
+    36. Verified against a real, published GSTIN (33AAACC1206D1ZN).
+    """
+    total = 0
+    factor = 1
+    for char in body:
+        code_point = _GSTIN_CHARSET.index(char)
+        product = code_point * factor
+        total += (product // 36) + (product % 36)
+        factor = 2 if factor == 1 else 1
+    return _GSTIN_CHARSET[(36 - (total % 36)) % 36]
+
+
+def is_valid_gstin(value: str) -> bool:
+    """Return ``True`` for a GSTIN with a correct format and check digit.
+
+    Format alone (as OCR'd) is a weak signal - transposed digits still look
+    like a GSTIN. The check digit catches those, the same way a card
+    issuer's Luhn check catches a mistyped card number.
+    """
+    candidate = normalize_gstin(value)
+    if not _GSTIN_PATTERN.match(candidate):
+        return False
+    try:
+        return _gstin_check_digit(candidate[:14]) == candidate[14]
+    except ValueError:
+        # A character outside _GSTIN_CHARSET (already excluded by the
+        # format pattern in practice, kept here as a defensive fallback).
+        return False
+
+
 def is_valid_identifier(value: str) -> bool:
     """Return ``True`` for plausible document identifiers."""
     candidate = value.strip()
@@ -207,6 +253,10 @@ def validate(kind: ValueKind, raw_value: str) -> ValidatedValue:
     if kind is ValueKind.EWAY_NUMBER:
         normalized = normalize_eway_number(candidate)
         return ValidatedValue(value=normalized, format_valid=is_valid_eway_number(normalized))
+
+    if kind is ValueKind.GSTIN:
+        normalized = normalize_gstin(candidate)
+        return ValidatedValue(value=normalized, format_valid=is_valid_gstin(normalized))
 
     if kind is ValueKind.IDENTIFIER:
         return ValidatedValue(value=candidate, format_valid=is_valid_identifier(candidate))

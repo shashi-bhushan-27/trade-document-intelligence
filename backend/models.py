@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, Float, DateTime, ForeignKey
+from sqlalchemy import Column, Integer, String, Text, Float, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import relationship
 from datetime import datetime
 
@@ -45,6 +45,12 @@ class Document(Base):
 
     raw_ocr_text = Column(Text)
     ocr_confidence = Column(Float)
+
+    # Which OCR/extraction path produced this document's fields, e.g.
+    # "ocr_text+gemini" (confident path) or "gemini_vision" (low-confidence /
+    # handwritten fallback). Provenance for the review UI and for a future
+    # training-data export, not used in any extraction logic itself.
+    source_engine = Column(String(50))
 
     status = Column(String(30), default="processing")
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -147,3 +153,29 @@ class Correction(Base):
         "Document",
         back_populates="corrections"
     )
+
+
+class MasterValue(Base):
+    """
+    Known-good values per field, used to suggest a correction when a
+    reviewer flags an extracted value as wrong (e.g. the extracted
+    GSTIN has a typo, but a very similar one is already known).
+
+    Seeded from reviewer corrections today (see crud.upsert_master_value,
+    called from POST /corrections); could also be bulk-imported from an
+    existing vendor/GSTIN master list later without changing this shape.
+    """
+
+    __tablename__ = "master_values"
+    __table_args__ = (
+        UniqueConstraint("field_name", "value", name="uq_master_value_field_value"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    field_name = Column(String(100), nullable=False, index=True)
+    value = Column(String(255), nullable=False)
+    entity_name = Column(String(255))
+
+    source = Column(String(20), default="correction")
+    created_at = Column(DateTime, default=datetime.utcnow)
