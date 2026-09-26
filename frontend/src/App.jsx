@@ -574,10 +574,34 @@ function App() {
      UPLOAD
   ======================================================= */
 
+  /*
+    Document types being uploaded and processed right now: their
+    cards show a spinner and can't be clicked until it's done.
+  */
   const [
-    uploading,
-    setUploading,
-  ] = useState(false);
+    uploadingTypes,
+    setUploadingTypes,
+  ] = useState(() => new Set());
+
+  const uploading =
+    uploadingTypes.size > 0;
+
+  function markUploading(
+    documentType,
+    active
+  ) {
+    setUploadingTypes((current) => {
+      const next = new Set(current);
+
+      if (active) {
+        next.add(documentType);
+      } else {
+        next.delete(documentType);
+      }
+
+      return next;
+    });
+  }
 
 
   const fileInputRef =
@@ -1360,6 +1384,13 @@ function App() {
       "invoice"
   ) {
 
+    if (uploadingTypes.has(documentType)) {
+      window.alert(
+        `${documentLabel(documentType)} is still uploading. Wait for it to finish.`
+      );
+      return;
+    }
+
     setPendingDocumentType(
       documentType
     );
@@ -1439,7 +1470,8 @@ function App() {
       `DOC-${Date.now()}`;
 
 
-    setUploading(
+    markUploading(
+      documentType,
       true
     );
 
@@ -1630,7 +1662,8 @@ function App() {
 
     } finally {
 
-      setUploading(
+      markUploading(
+        documentType,
         false
       );
     }
@@ -1806,6 +1839,10 @@ function App() {
               selectedDocumentId={
                 selectedDocument
                   ?.document_id
+              }
+
+              uploadingTypes={
+                uploadingTypes
               }
 
               onSelect={

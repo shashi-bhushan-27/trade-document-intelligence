@@ -1799,3 +1799,42 @@ button {
 .document-card-replace:hover {
   color: #17191d;
 }
+
+
+/* A document card while its file uploads and is read. */
+
+.document-card.uploading {
+  opacity: 0.75;
+
+  cursor: progress;
+}
+
+.document-card.uploading:hover {
+  transform: none;
+
+  box-shadow: none;
+}
+
+.document-card-main:disabled {
+  cursor: progress;
+}
+
+.document-status.processing {
+  color: #34508f;
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation-duration: 2.5s;
+  }
+}

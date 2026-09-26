@@ -2,6 +2,7 @@ import {
   FileText,
   CheckCircle2,
   AlertCircle,
+  Loader2,
 } from "lucide-react";
 
 import { documentLabel } from "../utils/review";
@@ -10,11 +11,13 @@ import { documentLabel } from "../utils/review";
 /*
   One card per document type. An uploaded document's card opens it for
   review (with "Replace file" to upload a new version); a missing
-  one's card uploads it.
+  one's card uploads it. While a type is uploading, its card shows a
+  spinner and can't be clicked.
 */
 export default function DocumentsPanel({
   documents = [],
   selectedDocumentId = null,
+  uploadingTypes = new Set(),
   onSelect,
   onUpload,
 }) {
@@ -63,6 +66,15 @@ export default function DocumentsPanel({
               document.document_id ===
                 selectedDocumentId;
 
+            const busy =
+              uploadingTypes.has(type);
+
+            const cardClass = [
+              "document-card",
+              selected && "selected",
+              busy && "uploading",
+            ].filter(Boolean).join(" ");
+
 
             return (
               <div
@@ -71,25 +83,25 @@ export default function DocumentsPanel({
                   document.id ||
                   type
                 }
-                className={
-                  selected
-                    ? "document-card selected"
-                    : "document-card"
-                }
+                className={cardClass}
+                aria-busy={busy}
               >
 
               <button
                 type="button"
                 className="document-card-main"
+                disabled={busy}
                 aria-pressed={
                   reviewable
                     ? selected
                     : undefined
                 }
                 title={
-                  reviewable
-                    ? "Open for review"
-                    : "Upload this document"
+                  busy
+                    ? "Uploading and reading this document..."
+                    : reviewable
+                      ? "Open for review"
+                      : "Upload this document"
                 }
                 onClick={() =>
                   reviewable
@@ -112,13 +124,24 @@ export default function DocumentsPanel({
 
                 <div
                   className={
-                    uploaded
-                      ? "document-status uploaded"
-                      : "document-status not-uploaded"
+                    busy
+                      ? "document-status processing"
+                      : uploaded
+                        ? "document-status uploaded"
+                        : "document-status not-uploaded"
                   }
+                  role={busy ? "status" : undefined}
                 >
 
-                  {uploaded ? (
+                  {busy ? (
+                    <>
+                      <Loader2
+                        size={13}
+                        className="spin"
+                      />
+                      Uploading & reading...
+                    </>
+                  ) : uploaded ? (
                     <>
                       <CheckCircle2
                         size={13}
@@ -147,7 +170,7 @@ export default function DocumentsPanel({
 
               </button>
 
-              {reviewable && (
+              {reviewable && !busy && (
                 <button
                   type="button"
                   className="document-card-replace"
