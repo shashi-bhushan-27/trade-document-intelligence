@@ -93,6 +93,22 @@ def _is_overloaded(error: Exception) -> bool:
     return isinstance(status, int) and (status == 429 or status >= 500)
 
 
+_SCHEMA_ATTEMPTS_PER_MODEL = 2
+
+
+def _failed_schema_validation(error: Exception) -> bool:
+    """Groq checks the answer against the schema after generating it and
+    returns 400 "json_validate_failed" when it doesn't match - a sampling
+    accident (seen on long printed-field lists) that a new attempt usually
+    doesn't repeat."""
+    if getattr(error, "status_code", None) != 400:
+        return False
+    body = getattr(error, "body", None)
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        body = body["error"]
+    return isinstance(body, dict) and body.get("code") == "json_validate_failed"
+
+
 class OpenAICompatibleExtractionClient:
     """:class:`~extraction.llm.LLMClient` backed by an OpenAI-compatible API."""
 
@@ -129,29 +145,36 @@ class OpenAICompatibleExtractionClient:
     ) -> dict[str, Any]:
         """Call the provider with JSON schema enforcement and parse the result.
 
-        Moves to the fallback model only when the primary is overloaded
-        (after the SDK's own retries); other errors are raised as-is.
+        An answer that failed the provider's schema check is asked for once
+        more from the same model. Moves to the fallback model when the
+        primary is overloaded (after the SDK's own retries) or its answer
+        failed the check twice; other errors are raised as-is.
         """
         models = self._models()
         for position, model in enumerate(models):
-            try:
-                response = self._client.chat.completions.create(
-                    **self._request(model, messages, schema, schema_name)
-                )
-            except Exception as error:
-                if position == len(models) - 1 or not _is_overloaded(error):
-                    raise LLMRequestError(sanitize_error(error)) from error
-                logger.warning(
-                    "%s unavailable (%s), falling back to %s",
-                    model,
-                    sanitize_error(error),
-                    models[position + 1],
-                )
-                continue
+            for attempt in range(_SCHEMA_ATTEMPTS_PER_MODEL):
+                try:
+                    response = self._client.chat.completions.create(
+                        **self._request(model, messages, schema, schema_name)
+                    )
+                except Exception as error:
+                    if _failed_schema_validation(error) and attempt + 1 < _SCHEMA_ATTEMPTS_PER_MODEL:
+                        logger.warning("%s answer failed the schema check, asking again", model)
+                        continue
+                    last_model = position == len(models) - 1
+                    if last_model or not (_is_overloaded(error) or _failed_schema_validation(error)):
+                        raise LLMRequestError(sanitize_error(error)) from error
+                    logger.warning(
+                        "%s unavailable (%s), falling back to %s",
+                        model,
+                        sanitize_error(error),
+                        models[position + 1],
+                    )
+                    break
 
-            payload = _parse_json_content(_first_message_content(response))
-            self.last_model = getattr(response, "model", None) or model
-            return payload
+                payload = _parse_json_content(_first_message_content(response))
+                self.last_model = getattr(response, "model", None) or model
+                return payload
 
     def _request(
         self, model: str, messages: list[dict[str, str]], schema: dict[str, Any], schema_name: str

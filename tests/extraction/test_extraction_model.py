@@ -437,6 +437,8 @@ class FakeChatCompletions:
     def create(self, **kwargs):
         self.requests.append(kwargs)
         outcome = self.outcomes[kwargs["model"]]
+        if isinstance(outcome, list):  # one outcome per call, in order
+            outcome = outcome.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
         message = type("Message", (), {"content": outcome})
@@ -450,9 +452,15 @@ class FakeOpenAIClient:
 
 
 class StatusError(Exception):
-    def __init__(self, status_code):
+    def __init__(self, status_code, code=None):
         super().__init__(f"HTTP {status_code}")
         self.status_code = status_code
+        self.body = {"error": {"code": code}} if code else None
+
+
+def _schema_failure():
+    # Groq's answer to output that doesn't match the requested schema.
+    return StatusError(400, code="json_validate_failed")
 
 
 def _groq_client(outcomes, **config):
@@ -500,6 +508,32 @@ def test_groq_bad_request_does_not_fall_back():
     with pytest.raises(LLMRequestError, match="StatusError 400"):
         client.complete_json([], {}, "invoice_extraction")
     assert len(completions.requests) == 1
+
+
+def test_answer_failing_the_schema_check_is_asked_for_again():
+    client, completions = _groq_client({"small-model": [_schema_failure(), '{"ok": 1}'], "big-model": "{}"})
+
+    assert client.complete_json([], {}, "invoice_extraction") == {"ok": 1}
+    assert [request["model"] for request in completions.requests] == ["small-model", "small-model"]
+
+
+def test_repeated_schema_failures_fall_back_to_the_other_model():
+    client, completions = _groq_client(
+        {"small-model": [_schema_failure(), _schema_failure()], "big-model": '{"ok": 2}'}
+    )
+
+    assert client.complete_json([], {}, "invoice_extraction") == {"ok": 2}
+    assert [request["model"] for request in completions.requests] == ["small-model", "small-model", "big-model"]
+
+
+def test_schema_failures_on_the_last_model_are_raised():
+    client, completions = _groq_client(
+        {"small-model": [_schema_failure(), _schema_failure()]}, fallback_model=None
+    )
+
+    with pytest.raises(LLMRequestError):
+        client.complete_json([], {}, "invoice_extraction")
+    assert len(completions.requests) == 2
 
 
 def test_groq_config_is_read_from_the_environment():

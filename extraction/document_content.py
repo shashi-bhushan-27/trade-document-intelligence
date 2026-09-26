@@ -14,6 +14,7 @@ confidence, as its key fields are.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Mapping
 
 from extraction.field_rules import is_supported_by_text
@@ -28,6 +29,30 @@ logger = logging.getLogger(__name__)
 TEXT_PATH_CONFIDENCE_CAP = 0.78
 
 _NULL_TOKENS = frozenset({"", "null", "none", "n/a", "na", "nil", "not found", "not available", "unknown"})
+
+# Printed text the model lists as a field without a value although it isn't
+# one: item-table column headings, document titles, signature captions. A
+# blank field is kept only when it's a real field left empty ("Buyer's
+# Order No.").
+_NOT_FIELDS = frozenset(
+    {
+        # item table headings
+        "si", "sl", "sl no", "si no", "s no", "sr no", "no", "description", "description of goods",
+        "particulars", "item", "items", "goods", "hsn", "sac", "hsn sac", "hsn code", "hsn sac code",
+        "quantity", "qty", "rate", "per", "unit", "uom", "amount", "value", "taxable value",
+        "disc", "discount", "gst rate",
+        # titles
+        "tax invoice", "invoice", "e invoice", "e way bill", "delivery challan", "goods received note",
+        "original for recipient", "duplicate for transporter", "triplicate for supplier",
+        # signatures
+        "authorised signatory", "authorized signatory", "signature", "partner auth signatory",
+        "receiver s signature", "for company", "e o e",
+    }
+)
+
+
+def _label_key(label: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", label.lower()).split())
 
 
 def _clean(value: Any) -> str | None:
@@ -45,11 +70,11 @@ def _confidence(reported: Any, cap: float) -> float:
     return max(0.0, min(value, cap))
 
 
-def is_grounded(value: str, text: str) -> bool:
-    """Whether the OCR text supports a value, however it was formatted:
-    as words, as a number ("5,10,000.00" for "510000"), as a date, or as
-    an identifier printed with spacing ("4915 5541 3522")."""
-    if is_supported_by_text(ValueKind.TEXT, value, text):
+def _single_grounded(value: str, text: str) -> bool:
+    # A number is checked as a number: the word-overlap test would accept
+    # "12,999,654" wherever "999" and "654" happen to be printed.
+    numeric = re.fullmatch(r"[\d\s,.₹%/-]+", value) is not None
+    if not numeric and is_supported_by_text(ValueKind.TEXT, value, text):
         return True
     if parse_number(value) is not None and is_supported_by_text(ValueKind.AMOUNT, value, text):
         return True
@@ -57,6 +82,27 @@ def is_grounded(value: str, text: str) -> bool:
         return True
     key = comparison_key(value)
     return len(key) >= 4 and key in comparison_key(text)
+
+
+def is_grounded(value: str, text: str) -> bool:
+    """Whether the OCR text supports a value, however it was formatted:
+    as words, as a number ("5,10,000.00" for "510000"), as a date, or as
+    an identifier printed with spacing ("4915 5541 3522").
+
+    A multi-line value, such as an address, is supported when each of its
+    lines is: in a two-column layout the OCR text interleaves those lines
+    with the other column's text.
+    """
+    if _single_grounded(value, text):
+        return True
+    # ", " and newlines separate lines; a bare comma is digit grouping ("1,58,685.00").
+    parts = [part for part in re.split(r"\n|,\s+", value) if len(comparison_key(part)) >= 3]
+    return len(parts) > 1 and all(_single_grounded(part.strip(), text) for part in parts)
+
+
+def _collapse_spaces(value: str | None) -> str | None:
+    """Layout spacing copied from the OCR text ("5  %    1,58,685.00")."""
+    return " ".join(value.split()) if value is not None else None
 
 
 def resolve_printed_fields(raw: Any, text: str | None, cap: float) -> list[PrintedField]:
@@ -68,7 +114,7 @@ def resolve_printed_fields(raw: Any, text: str | None, cap: float) -> list[Print
             continue
         label = _clean(entry.get("label"))
         value = _clean(entry.get("value"))
-        if not label:
+        if not label or (value is None and _label_key(label) in _NOT_FIELDS):
             continue
         if text is not None:
             # A blank field is only kept if its label is really printed.
@@ -78,9 +124,9 @@ def resolve_printed_fields(raw: Any, text: str | None, cap: float) -> list[Print
                 continue
         fields.append(
             PrintedField(
-                section=_clean(entry.get("section")),
-                label=label,
-                value=value,
+                section=_collapse_spaces(_clean(entry.get("section"))),
+                label=_collapse_spaces(label),
+                value=_collapse_spaces(value),
                 confidence=_confidence(entry.get("confidence"), cap) if value is not None else 0.0,
             )
         )
