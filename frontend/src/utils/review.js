@@ -39,6 +39,20 @@ export function formatFieldLabel(key = "") {
 }
 
 
+const DOCUMENT_LABELS = {
+  purchase_order: "Purchase order",
+  supplier_invoice: "Supplier invoice",
+  invoice: "Supplier invoice",
+  eway_bill: "E-way bill",
+  grn: "GRN",
+  weighbridge: "Weighbridge",
+};
+
+export function documentLabel(type = "") {
+  return DOCUMENT_LABELS[type] || formatFieldLabel(type);
+}
+
+
 // A line item's cells, in table order (backend/crud.py:LINE_ITEM_COLUMNS).
 export const LINE_ITEM_COLUMNS = [
   { key: "description", label: "Description" },

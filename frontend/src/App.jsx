@@ -34,6 +34,7 @@ import {
 import {
   LINE_ITEM_COLUMNS,
   changedLineItemColumns,
+  documentLabel,
   fieldNeedsReview,
   formatFieldLabel,
 } from "./utils/review";
@@ -324,7 +325,7 @@ function normalizeDocument(
       document.document_type,
 
     name:
-      formatFieldLabel(
+      documentLabel(
         document.document_type ||
           "Document"
       ),
@@ -733,13 +734,16 @@ function App() {
       }
 
 
+      // Uploaded ones only: the "Not uploaded" placeholder card for
+      // an invoice would otherwise win and leave nothing selected.
       const invoiceDocument =
         current.documents?.find(
           (document) =>
-            document.type ===
+            document.document_id &&
+            (document.type ===
               "invoice" ||
-            document.type ===
-              "supplier_invoice"
+              document.type ===
+                "supplier_invoice")
         );
 
 
@@ -1799,6 +1803,15 @@ function App() {
                 []
               }
 
+              selectedDocumentId={
+                selectedDocument
+                  ?.document_id
+              }
+
+              onSelect={
+                loadDocument
+              }
+
               onUpload={
                 openFilePicker
               }
@@ -1836,15 +1849,6 @@ function App() {
 
                 {selectedDocument && (
                   <>
-                    <PrintedFields
-                      fields={
-                        selectedDocument.printedFields
-                      }
-                      onFieldChange={
-                        updatePrintedField
-                      }
-                    />
-
                     <LineItems
                       items={
                         selectedDocument.lineItems
@@ -1853,8 +1857,43 @@ function App() {
                         updateLineItem
                       }
                     />
+
+                    <PrintedFields
+                      fields={
+                        selectedDocument.printedFields
+                      }
+                      onFieldChange={
+                        updatePrintedField
+                      }
+                    />
                   </>
                 )}
+
+                {/* In this column, so the original stays in view
+                    down to the save button. */}
+                <ReviewerCorrection
+
+                  pendingChanges={
+                    pendingChanges
+                  }
+
+                  field={
+                    reviewField
+                  }
+
+                  onSave={
+                    handleSaveCorrection
+                  }
+
+                  onDiscard={
+                    discardChanges
+                  }
+
+                  saving={
+                    savingCorrection
+                  }
+
+                />
 
               </div>
 
@@ -1879,33 +1918,6 @@ function App() {
               </div>
 
             </div>
-
-
-            {/* REVIEWER */}
-
-            <ReviewerCorrection
-
-              pendingChanges={
-                pendingChanges
-              }
-
-              field={
-                reviewField
-              }
-
-              onSave={
-                handleSaveCorrection
-              }
-
-              onDiscard={
-                discardChanges
-              }
-
-              saving={
-                savingCorrection
-              }
-
-            />
 
 
             {/* VALIDATION */}

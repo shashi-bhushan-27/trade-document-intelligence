@@ -4,29 +4,18 @@ import {
   AlertCircle,
 } from "lucide-react";
 
-const documentLabels = {
-  purchase_order:
-    "Purchase order",
-
-  supplier_invoice:
-    "Supplier invoice",
-
-  invoice:
-    "Supplier invoice",
-
-  eway_bill:
-    "E-way bill",
-
-  grn:
-    "GRN",
-
-  weighbridge:
-    "Weighbridge",
-};
+import { documentLabel } from "../utils/review";
 
 
+/*
+  One card per document type. An uploaded document's card opens it for
+  review (with "Replace file" to upload a new version); a missing
+  one's card uploads it.
+*/
 export default function DocumentsPanel({
   documents = [],
+  selectedDocumentId = null,
+  onSelect,
   onUpload,
 }) {
   return (
@@ -48,8 +37,8 @@ export default function DocumentsPanel({
               `document-${index}`;
 
             const name =
+              documentLabel(type) ||
               document.name ||
-              documentLabels[type] ||
               "Document";
 
             const uploaded =
@@ -64,17 +53,48 @@ export default function DocumentsPanel({
               );
 
 
+            const reviewable =
+              Boolean(
+                document.document_id
+              );
+
+            const selected =
+              reviewable &&
+              document.document_id ===
+                selectedDocumentId;
+
+
             return (
-              <button
+              <div
                 key={
                   document.document_id ||
                   document.id ||
                   type
                 }
+                className={
+                  selected
+                    ? "document-card selected"
+                    : "document-card"
+                }
+              >
+
+              <button
                 type="button"
-                className="document-card"
+                className="document-card-main"
+                aria-pressed={
+                  reviewable
+                    ? selected
+                    : undefined
+                }
+                title={
+                  reviewable
+                    ? "Open for review"
+                    : "Upload this document"
+                }
                 onClick={() =>
-                  onUpload(type)
+                  reviewable
+                    ? onSelect(document.document_id)
+                    : onUpload(type)
                 }
               >
 
@@ -126,6 +146,20 @@ export default function DocumentsPanel({
                 )}
 
               </button>
+
+              {reviewable && (
+                <button
+                  type="button"
+                  className="document-card-replace"
+                  onClick={() =>
+                    onUpload(type)
+                  }
+                >
+                  Replace file
+                </button>
+              )}
+
+              </div>
             );
           }
         )}
