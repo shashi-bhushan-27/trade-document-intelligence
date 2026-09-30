@@ -7,8 +7,7 @@ for Indian agri-trade paperwork, including the handwritten kind.
 
 > **Status:** active development. Core extraction, review UI and
 > cross-document checks are built and tested; see
-> [`docs/SESSION_HANDOFF.md`](docs/SESSION_HANDOFF.md) for exactly what's
-> done and what's next.
+> [Known limitations](#known-limitations) for what's left.
 
 ---
 
@@ -396,6 +395,4 @@ checking real OCR output against hand-verified ground-truth transcripts.
 ## Contributing
 
 See [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md) for branch naming and
-PR conventions, and [`docs/SESSION_HANDOFF.md`](docs/SESSION_HANDOFF.md) for
-the current state of in-progress work, key design decisions and why they
-were made, and real test documents used for verification.
+PR conventions.
