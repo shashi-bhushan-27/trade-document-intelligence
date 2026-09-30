@@ -14,3 +14,4 @@ backend/uploads/
 uploads/
 *.lnk
 .claude/
+docs/SESSION_HANDOFF.md
