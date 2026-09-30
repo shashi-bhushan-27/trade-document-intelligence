@@ -12,5 +12,5 @@ htmlcov/
 *.db
 backend/uploads/
 uploads/
-.claude/settings.local.json
 *.lnk
+.claude/
