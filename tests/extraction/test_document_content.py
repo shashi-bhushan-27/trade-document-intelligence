@@ -107,3 +107,21 @@ def test_line_item_cells_are_grounded_one_by_one():
     assert item.hsn_code == "071390"  # spacing removed
     assert item.amount is None  # not what the document says
     assert item.confidence == 0.78
+
+
+def test_line_item_cells_lose_layout_spacing():
+    text = "1  INDIAN         DRY     GRAPES   08062010   19,763.000 KG   57,37,001.27\n"
+    raw = [{"description": "INDIAN         DRY     GRAPES", "hsn_code": "08062010", "quantity": "19,763.000",
+            "unit": "KG", "rate": None, "amount": "57,37,001.27", "confidence": 0.9}]
+
+    [item] = resolve_line_items(raw, text, cap=0.78)
+
+    assert item.description == "INDIAN DRY GRAPES"
+
+
+def test_a_row_needs_its_name_hsn_or_amount_on_the_page():
+    # Only the quantity "7" is supported (it's in "INV-7"); that's no evidence of a real row.
+    raw = [{"description": "Basmati Rice", "hsn_code": None, "quantity": "7", "unit": None,
+            "rate": None, "amount": None, "confidence": 0.9}]
+
+    assert resolve_line_items(raw, "Invoice No. INV-7\n", cap=0.78) == []

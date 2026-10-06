@@ -29,6 +29,7 @@ import {
   waitForDocumentProcessing,
   saveCorrection,
   saveLineItem,
+  USE_MOCK_API,
 } from "./services/api";
 
 import {
@@ -1721,6 +1722,14 @@ function App() {
 
 
       {/* Header */}
+
+      {USE_MOCK_API && (
+        <div className="demo-banner" role="status">
+          Demo mode: showing sample data, not your documents. Uploads are
+          not saved. Set VITE_USE_MOCK_API=false in frontend/.env to use
+          the real backend.
+        </div>
+      )}
 
       <Header
         activeTab={

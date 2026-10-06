@@ -7,15 +7,22 @@ import {
    CONFIGURATION
 ========================================================= */
 
+// Matches run.bat (uvicorn --host 127.0.0.1 --port 8000).
 const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ||
-  "http://localhost:8000";
+  "http://127.0.0.1:8000";
 
 
+/*
+  Demo mode serves the fake transactions in data/mockData.js and never
+  calls the backend (uploads go nowhere, no previews). Opt-in only:
+  defaulting to it made a checkout without frontend/.env silently show
+  fake documents instead of real ones.
+*/
 const USE_MOCK_API =
   String(
     import.meta.env.VITE_USE_MOCK_API ??
-      "true"
+      "false"
   ) === "true";
 
 

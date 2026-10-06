@@ -64,9 +64,9 @@ def test_printed_fields_come_from_the_listing_call(stub_client):
     assert result.fields["invoice_number"].value == "INV-7"
     assert [item.description for item in result.line_items] == ["Maize"]
     assert result.model == "openai/gpt-oss-120b"
-    # The listing request asks for printed fields only.
+    # The listing request asks for printed fields and item rows.
     [call] = lister.calls
-    assert list(call["schema"]["properties"]) == [prompts.PRINTED_FIELDS_KEY]
+    assert list(call["schema"]["properties"]) == [prompts.PRINTED_FIELDS_KEY, prompts.LINE_ITEMS_KEY]
     assert "already returned above" not in call["messages"][1]["content"]
 
 
@@ -102,3 +102,39 @@ def test_listing_client_is_configured_from_the_environment():
     assert build_printed_fields_client_from_env({"GEMINI_API_KEY": "k", "PRINTED_FIELDS_PROVIDER": "same"}) is None
     assert build_printed_fields_client_from_env({"GEMINI_API_KEY": "k", "EXTRACTION_LLM_ENABLED": "false"}) is None
     assert build_printed_fields_client_from_env({"GEMINI_API_KEY": "k"}) is not None
+
+
+LISTED_ITEM = {"description": "Maize", "hsn_code": "1005", "quantity": "100", "unit": "Qtl",
+               "rate": "2,000.00", "amount": "2,00,000.00", "confidence": 0.95}
+
+
+def test_listing_fills_in_items_the_main_call_missed(stub_client):
+    # The open model sometimes returns no rows although the bill has an item table.
+    main = NamedStub(stub_client({**MAIN_ANSWER, prompts.LINE_ITEMS_KEY: []}), "openai/gpt-oss-120b")
+    lister = stub_client({**LISTING, prompts.LINE_ITEMS_KEY: [LISTED_ITEM]})
+
+    result = DocumentExtractor(main, printed_fields_client=lister).extract(TEXT, "invoice")
+
+    assert [(item.description, item.hsn_code, item.amount) for item in result.line_items] == [
+        ("Maize", "1005", "2,00,000.00")
+    ]
+
+
+def test_main_call_items_win_over_the_listing(stub_client):
+    main = NamedStub(stub_client(MAIN_ANSWER), "openai/gpt-oss-120b")
+    lister = stub_client({**LISTING, prompts.LINE_ITEMS_KEY: [{**LISTED_ITEM, "rate": "9,999.00"}]})
+
+    result = DocumentExtractor(main, printed_fields_client=lister).extract(TEXT, "invoice")
+
+    assert [item.rate for item in result.line_items] == ["2,000.00"]
+
+
+def test_listed_items_are_grounded_too(stub_client):
+    main = NamedStub(stub_client({**MAIN_ANSWER, prompts.LINE_ITEMS_KEY: []}), "openai/gpt-oss-120b")
+    invented = {**LISTED_ITEM, "description": "Basmati Rice", "hsn_code": "10063020",
+                "quantity": "7", "unit": None, "rate": "1.11", "amount": "9,87,654.00"}
+    lister = stub_client({**LISTING, prompts.LINE_ITEMS_KEY: [invented]})
+
+    result = DocumentExtractor(main, printed_fields_client=lister).extract(TEXT, "invoice")
+
+    assert result.line_items == []

@@ -1838,3 +1838,20 @@ button {
     animation-duration: 2.5s;
   }
 }
+
+
+/* Shown only in demo (mock) mode, so sample data is never mistaken for real. */
+
+.demo-banner {
+  padding: 8px 32px;
+
+  background: #fff4d6;
+
+  border-bottom: 1px solid #e8c66a;
+
+  color: #6b4a00;
+
+  font-size: 13px;
+
+  font-weight: 500;
+}

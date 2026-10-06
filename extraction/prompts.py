@@ -159,19 +159,36 @@ _PRINTED_FIELDS_SCHEMA = {
 }
 
 
+_LINE_ITEMS_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [*LINE_ITEM_COLUMNS, "confidence"],
+        "properties": {
+            **{column: _NULLABLE_STRING for column in LINE_ITEM_COLUMNS},
+            "confidence": _CONFIDENCE,
+        },
+    },
+}
+
+
 def build_printed_fields_schema() -> dict[str, Any]:
-    """Schema for a request that asks only for the printed fields."""
+    """Schema for the separate listing request: the printed fields, and the
+    item rows as a second opinion (the main call's open model sometimes
+    returns none - about 1 run in 5 on a real invoice)."""
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": [PRINTED_FIELDS_KEY],
-        "properties": {PRINTED_FIELDS_KEY: _PRINTED_FIELDS_SCHEMA},
+        "required": [PRINTED_FIELDS_KEY, LINE_ITEMS_KEY],
+        "properties": {PRINTED_FIELDS_KEY: _PRINTED_FIELDS_SCHEMA, LINE_ITEMS_KEY: _LINE_ITEMS_SCHEMA},
     }
 
 
 def build_printed_fields_messages(document_type: DocumentType, ocr_text: str) -> list[dict[str, str]]:
-    """Ask for every printed label/value only - the separate, thorough
-    listing done by a second model (see extractor.PrintedFieldsLister)."""
+    """Ask for every printed label/value and every item row - the separate,
+    thorough listing done by a second model (see
+    extractor.DocumentExtractor._document_listing)."""
     text = ocr_text[:MAX_OCR_CHARS]
     truncated = "\n[text truncated]" if len(ocr_text) > MAX_OCR_CHARS else ""
     return [
@@ -181,7 +198,8 @@ def build_printed_fields_messages(document_type: DocumentType, ocr_text: str) ->
             "content": (
                 f"Document type: {_DOCUMENT_LABELS[document_type]}.\n\n"
                 "Return the whole document, in its own layout:\n\n"
-                f"{PRINTED_FIELDS_INSTRUCTION.replace(' Include fields you already returned above.', '')}\n\n"
+                f"{PRINTED_FIELDS_INSTRUCTION.replace(' Include fields you already returned above.', '')}\n"
+                f"{LINE_ITEMS_INSTRUCTION}\n\n"
                 f"OCR text:\n\"\"\"\n{text}{truncated}\n\"\"\""
             ),
         },
@@ -214,18 +232,7 @@ def build_response_schema(document_type: DocumentType) -> dict[str, Any]:
         for name in field_names_for(document_type)
     }
     properties[PRINTED_FIELDS_KEY] = _PRINTED_FIELDS_SCHEMA
-    properties[LINE_ITEMS_KEY] = {
-        "type": "array",
-        "items": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": [*LINE_ITEM_COLUMNS, "confidence"],
-            "properties": {
-                **{column: _NULLABLE_STRING for column in LINE_ITEM_COLUMNS},
-                "confidence": _CONFIDENCE,
-            },
-        },
-    }
+    properties[LINE_ITEMS_KEY] = _LINE_ITEMS_SCHEMA
     return {
         "type": "object",
         "additionalProperties": False,

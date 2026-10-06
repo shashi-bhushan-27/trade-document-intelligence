@@ -135,9 +135,13 @@ def resolve_printed_fields(raw: Any, text: str | None, cap: float) -> list[Print
     return fields
 
 
+_IDENTIFYING_COLUMNS = ("description", "hsn_code", "amount")
+
+
 def resolve_line_items(raw: Any, text: str | None, cap: float) -> list[LineItem]:
     """Item rows in document order; each cell is grounded separately, and a
-    row is kept if any cell survives. text=None skips grounding."""
+    row is kept if its description, HSN code or amount survives. text=None
+    skips grounding."""
     items: list[LineItem] = []
     for entry in raw if isinstance(raw, list) else []:
         if not isinstance(entry, Mapping):
@@ -148,10 +152,13 @@ def resolve_line_items(raw: Any, text: str | None, cap: float) -> list[LineItem]
             if value is not None and text is not None and not is_grounded(value, text):
                 logger.info("dropped ungrounded line-item %s", column)
                 value = None
-            cells[column] = value
+            # Layout spacing copied from a digital PDF ("INDIAN    DRY   GRAPES").
+            cells[column] = _collapse_spaces(value)
         if cells["hsn_code"] is not None:
             cells["hsn_code"] = "".join(cells["hsn_code"].split())
-        if all(value is None for value in cells.values()):
+        # A row must be identified by what it is or what it costs; a lone
+        # quantity or rate ("7") turns up somewhere on almost any page.
+        if all(cells[column] is None for column in _IDENTIFYING_COLUMNS):
             continue
         items.append(LineItem(**cells, confidence=_confidence(entry.get("confidence"), cap)))
     return items

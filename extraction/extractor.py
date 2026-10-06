@@ -158,9 +158,15 @@ class DocumentExtractor:
         }
 
         llm_model = getattr(self._llm_client, "last_model", None) if payload else None
-        printed_fields = self._listed_printed_fields(resolved_type, ocr, llm_model) or resolve_printed_fields(
+        listed_printed, listed_items = self._document_listing(resolved_type, ocr, llm_model)
+        printed_fields = listed_printed or resolve_printed_fields(
             payload.get(prompts.PRINTED_FIELDS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
         )
+        # The main model's rows stand; the listing's fill in when it returned
+        # none although the document has an item table.
+        line_items = resolve_line_items(
+            payload.get(prompts.LINE_ITEMS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
+        ) or listed_items
 
         document_model = model_for(resolved_type)(**fields)
         return ExtractionResult.from_document_model(
@@ -171,9 +177,7 @@ class DocumentExtractor:
             warnings=warnings,
             llm_model=llm_model,
             printed_fields=printed_fields,
-            line_items=resolve_line_items(
-                payload.get(prompts.LINE_ITEMS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
-            ),
+            line_items=line_items,
         )
 
     def _resolve_document_type(
@@ -224,17 +228,17 @@ class DocumentExtractor:
 
         return payload
 
-    def _listed_printed_fields(
+    def _document_listing(
         self, document_type: DocumentType, ocr: OCRDocument, main_model: str | None
-    ) -> list:
-        """Every printed field, from the separate listing call - or [] to keep
-        the main call's list (no second client, the main answer already came
-        from the same provider, or the listing failed)."""
+    ) -> tuple[list, list]:
+        """(printed fields, item rows) from the separate listing call - or
+        empty lists to keep the main call's (no second client, the main
+        answer already came from the same provider, or the listing failed)."""
         client = self._printed_fields_client
         if client is None:
-            return []
+            return [], []
         if main_model and main_model.startswith("gemini"):
-            return []  # the main chain fell back to Gemini: same answer again
+            return [], []  # the main chain fell back to Gemini: same answer again
         try:
             answer = client.complete_json(
                 prompts.build_printed_fields_messages(document_type, ocr.text),
@@ -243,13 +247,14 @@ class DocumentExtractor:
             )
         except Exception as error:
             logger.warning(
-                "printed-fields listing failed for %s (%s); keeping the main list",
+                "document listing failed for %s (%s); keeping the main lists",
                 ocr.document_id,
                 sanitize_error(error),
             )
-            return []
-        return resolve_printed_fields(
-            answer.get(prompts.PRINTED_FIELDS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP
+            return [], []
+        return (
+            resolve_printed_fields(answer.get(prompts.PRINTED_FIELDS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP),
+            resolve_line_items(answer.get(prompts.LINE_ITEMS_KEY), ocr.text, TEXT_PATH_CONFIDENCE_CAP),
         )
 
     def _resolve_field(
