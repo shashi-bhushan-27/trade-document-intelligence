@@ -8,6 +8,10 @@ for Indian agri-trade paperwork, including the handwritten kind.
 > **Status:** active development. Core extraction, review UI and
 > cross-document checks are built and tested; see
 > [Known limitations](#known-limitations) for what's left.
+>
+> **New to the codebase?** Start with the
+> [Codebase Guide](docs/CODEBASE_GUIDE.md): setup, a map of the code, how an
+> upload flows through it, and recipes for common changes.
 
 ---
 
@@ -256,10 +260,10 @@ comparison is missing), with the actual difference shown.
 
 ```
 backend/        FastAPI app: routes, database models, OCR-confidence
-                 localization, correction/validation endpoints
+                 localization, correction/validation endpoints, the HSN
+                 directory + item-suggestion ranking
 extraction/      The extraction pipeline: prompts, the LLM-reading
-                 extractor, deterministic field rules, Gemini vision path,
-                 the HSN directory + item-suggestion ranking
+                 extractor, deterministic field rules, Gemini vision path
 ocr/             PaddleOCR engine, PDF-to-image conversion, image
                  preprocessing, layout reconstruction, an evaluation
                  harness against ground-truth transcripts
@@ -268,9 +272,7 @@ datasets/        The GST HSN/SAC directory and the curated major-items list
 frontend/        React review UI (upload, side-by-side review, validation
                  panel, review queue, settings)
 tests/           pytest suite (backend + extraction), all offline
-docs/            Architecture notes, API notes, and the running session
-                 handoff doc used to hand this project off between
-                 work sessions without losing context
+docs/            Codebase guide, team workflow, OCR evaluation report
 ```
 
 ## Getting started
@@ -371,7 +373,7 @@ by tests, not part of the normal upload flow above.
 pytest tests/ -q
 ```
 
-297 tests, all offline — every model call is stubbed, so the suite runs in
+302 tests, all offline — every model call is stubbed, so the suite runs in
 seconds and never needs an API key or network access.
 
 A separate, slower PaddleOCR evaluation harness lives in `ocr/evaluation/`,
@@ -395,4 +397,5 @@ checking real OCR output against hand-verified ground-truth transcripts.
 ## Contributing
 
 See [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md) for branch naming and
-PR conventions.
+PR conventions, and the [Codebase Guide](docs/CODEBASE_GUIDE.md) to find your
+way around the code.
