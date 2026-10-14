@@ -412,9 +412,10 @@ directory so uploads land there.
 - **The server doesn't auto-reload.** `run.bat` starts uvicorn without
   `--reload`; restart the backend after backend edits (or run it yourself with
   `--reload` while developing).
-- **CORS is hard-coded** to `localhost:5173` / `127.0.0.1:5173` in
-  `backend/main.py`. Run the frontend on another port and the browser will block
-  every call until you add the origin.
+- **CORS defaults to the Vite dev server** (`localhost:5173` /
+  `127.0.0.1:5173`). Run the frontend on another port or host and the browser
+  will block every call until you add the origin to `CORS_ALLOWED_ORIGINS`
+  in `.env` (comma-separated) and restart the backend.
 - **Digital vs scanned PDFs behave very differently** — instant and exact vs.
   slow and approximate. Check which one you're testing with.
 - **Free-tier API limits.** Groq and Gemini both rate-limit (HTTP 429) after a
