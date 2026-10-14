@@ -29,6 +29,7 @@ for Indian agri-trade paperwork, including the handwritten kind.
 - [Tech stack](#tech-stack)
 - [Project layout](#project-layout)
 - [Getting started](#getting-started)
+- [Deploying to production](#deploying-to-production)
 - [Configuration](#configuration)
 - [API reference](#api-reference)
 - [Testing](#testing)
@@ -280,7 +281,7 @@ docs/            Codebase guide, team workflow, OCR evaluation report
 ### Prerequisites
 
 - Python 3.12+
-- Node.js (for the frontend)
+- Node.js 20+ (for the frontend)
 - API keys (both free to obtain, see [Configuration](#configuration)):
   - a **Groq** key, for reading printed/digital documents cheaply
   - a **Gemini** key, for handwritten documents and the full printed-field
@@ -322,6 +323,353 @@ Without either API key, extraction still runs — on deterministic rules
 alone, with no language model — but accuracy on varied layouts and all
 handwriting support is lost. At least one key is strongly recommended.
 
+## Deploying to production
+
+`setup.bat` / `run.bat` are for a single developer's machine. This section is
+the path from a fresh Linux server to a running, internet-reachable system.
+Follow it top to bottom; each step says why it exists.
+
+> **Read this first: there is no authentication.** Anyone who can reach the
+> API can read every document and upload new ones. Put the whole system
+> behind a VPN, an SSO proxy (e.g. oauth2-proxy), or at minimum HTTP basic
+> auth at the reverse proxy (step 7) before exposing it.
+>
+> The configuration below is a reference setup written from the code, not a
+> certified deployment. Run the smoke test (step 9) on your own server and
+> adjust to your environment.
+
+### Architecture
+
+```
+ Browser ──HTTPS──► nginx ──┬─► static React build   (app.example.com)
+                            └─► uvicorn :8000        (api.example.com)
+                                  │   FastAPI + in-process background OCR
+                                  ├─► PostgreSQL     (documents, fields, corrections)
+                                  ├─► uploads/       (original files on disk)
+                                  ├─► Groq API       (text extraction, outbound HTTPS)
+                                  └─► Gemini API     (handwriting / vision, outbound HTTPS)
+```
+
+One backend process does everything: it accepts the upload, then OCRs and
+extracts in the background of the same process. There is no separate worker
+or queue.
+
+### 1. Provision the server
+
+- Linux (Ubuntu 22.04/24.04 assumed below) with outbound HTTPS to
+  `api.groq.com`, `generativelanguage.googleapis.com`, and, on the very
+  first scan only, the hosts PaddleOCR downloads its models from.
+- **Sizing:** PaddleOCR runs on CPU and loads several models into memory.
+  Start with 4 vCPU / 8 GB RAM and 20 GB of disk, then measure. A scanned
+  page takes on the order of a minute on CPU (see
+  [Known limitations](#known-limitations)); digital PDFs are near-instant.
+- Install the system packages:
+
+```bash
+sudo apt update
+sudo apt install -y python3.12 python3.12-venv python3-pip git nginx \
+    postgresql libpq-dev libgl1 libglib2.0-0 certbot python3-certbot-nginx
+# Node.js 20+ is only needed to BUILD the frontend (do it here or in CI)
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt install -y nodejs
+```
+
+(`libgl1` and `libglib2.0-0` are required by OpenCV, which PaddleOCR imports.
+On Ubuntu 22.04 you may need the `deadsnakes` PPA for Python 3.12.)
+
+### 2. Get the code and create a service user
+
+```bash
+sudo useradd --system --create-home --shell /bin/bash tdi
+sudo git clone https://github.com/shashi-bhushan-27/trade-document-intelligence.git /opt/tdi
+sudo chown -R tdi:tdi /opt/tdi
+cd /opt/tdi
+```
+
+Everything below assumes the app lives in `/opt/tdi`. **The backend must
+always be started from this directory.** Uploaded files are saved to a
+relative `uploads/` folder, and their paths are stored in the database
+relative to where the server was started. Starting it from anywhere else
+orphans every existing document's preview.
+
+### 3. Install the backend
+
+```bash
+cd /opt/tdi
+sudo -u tdi python3.12 -m venv .venv
+sudo -u tdi .venv/bin/pip install -r requirements.txt   # includes paddlepaddle (the OCR engine)
+```
+
+### 4. Configure
+
+**Create the database.** PostgreSQL is recommended over the SQLite default
+for anything with more than one user; `psycopg2-binary` is already in
+`requirements.txt`.
+
+```bash
+sudo -u postgres psql -c "CREATE USER tdi WITH PASSWORD 'choose-a-strong-password';"
+sudo -u postgres psql -c "CREATE DATABASE tdi OWNER tdi;"
+```
+
+**Create `/opt/tdi/.env`** from the template and lock it down:
+
+```bash
+sudo -u tdi cp .env.example .env
+sudo chmod 600 .env
+```
+
+Set at least these four lines in it:
+
+```ini
+DATABASE_URL=postgresql+psycopg2://tdi:choose-a-strong-password@localhost:5432/tdi
+GROQ_API_KEY=your-groq-key
+GEMINI_API_KEY=your-gemini-key
+CORS_ALLOWED_ORIGINS=https://app.example.com
+```
+
+Get the keys from <https://console.groq.com/keys> and
+<https://aistudio.google.com/apikey>. Keep each setting on its own line with
+no trailing `# comment`: systemd reads this file too and would treat the
+comment as part of the value.
+
+`CORS_ALLOWED_ORIGINS` is the list of browser origins allowed to call the
+API (comma-separated, scheme + host + port, no trailing slash). It defaults
+to the local Vite dev server, so if you forget it every browser call from
+your real frontend is blocked.
+
+Use **paid** keys in production; free tiers rate-limit after a few
+back-to-back documents (see [Known limitations](#known-limitations)). The
+other variables in [Configuration](#configuration) have sensible defaults;
+tune `CONFIDENCE_THRESHOLD` and the tolerances to your business.
+
+**Create the tables and load the HSN directory.** Safe to re-run; it never
+drops data.
+
+```bash
+sudo -u tdi .venv/bin/python -m backend.init_db
+```
+
+> The automated tests run on SQLite. PostgreSQL is supported by the stack
+> (SQLAlchemy + `psycopg2`), but confirm `init_db` and a full upload against
+> your own database in the smoke test (step 9).
+
+### 5. Pre-load the OCR models
+
+PaddleOCR downloads its models the first time a scan is processed, and
+caches them under `~/.paddlex` for the user running the service
+(`PADDLE_PDX_CACHE_HOME` moves it). Trigger this once now, so the first real
+user doesn't wait and any network or firewall problem shows up before
+go-live:
+
+```bash
+sudo -u tdi .venv/bin/python -c "from ocr.main import ocr_engine; print('OCR engine ready')"
+```
+
+### 6. Run the backend as a service
+
+Create `/etc/systemd/system/tdi-backend.service`:
+
+```ini
+[Unit]
+Description=Trade Document Intelligence API
+After=network.target postgresql.service
+
+[Service]
+User=tdi
+WorkingDirectory=/opt/tdi
+EnvironmentFile=/opt/tdi/.env
+ExecStart=/opt/tdi/.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now tdi-backend
+curl http://127.0.0.1:8000/health      # {"status":"healthy"}
+```
+
+Why `--workers 1`: OCR runs inside the API process, so every extra worker
+loads its own copy of the OCR models (a large memory cost) and gains nothing
+until OCR moves to a real job queue. Binding to `127.0.0.1` means only nginx
+can reach the API.
+
+### 7. Build and serve the frontend
+
+The API address is baked in **at build time**, so build with your real one.
+Never ship with `VITE_USE_MOCK_API=true`; that is demo mode and shows fake
+documents without calling the backend.
+
+```bash
+cd /opt/tdi/frontend
+npm ci
+VITE_API_BASE_URL=https://api.example.com VITE_USE_MOCK_API=false npm run build
+sudo mkdir -p /var/www/tdi && sudo cp -r dist/* /var/www/tdi/
+```
+
+Create `/etc/nginx/sites-available/tdi`:
+
+```nginx
+# Frontend: static files
+server {
+    server_name app.example.com;
+    root /var/www/tdi;
+    index index.html;
+    location / { try_files $uri /index.html; }
+}
+
+# Backend: reverse proxy
+server {
+    server_name api.example.com;
+    client_max_body_size 25m;        # the app rejects files over 20 MB
+    proxy_read_timeout 300s;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+```bash
+sudo ln -s /etc/nginx/sites-available/tdi /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d app.example.com -d api.example.com   # free HTTPS certificates
+```
+
+HTTPS is not optional here: an HTTPS frontend cannot call an HTTP API
+(browsers block mixed content), and these are financial documents.
+
+**Add authentication** (the first warning above). The quickest option is
+HTTP basic auth on the frontend server block plus an IP allow-list or VPN on
+the API block. For real user accounts, put oauth2-proxy or your SSO in front
+of both. Do not skip this step.
+
+### 8. Back-ups
+
+Two things hold all state; back up **both**, together:
+
+```bash
+pg_dump -U tdi tdi | gzip > tdi-$(date +%F).sql.gz     # the database
+tar czf uploads-$(date +%F).tgz -C /opt/tdi uploads     # the original files
+```
+
+The database stores extracted data and reviewer corrections (your training
+data, see [The data flywheel](#the-data-flywheel)); `uploads/` holds the
+original scans those rows point to. Either one without the other is
+incomplete.
+
+### 9. Smoke test
+
+```bash
+# 1. API is up
+curl https://api.example.com/health
+
+# 2. Upload a real document (samples ship in ocr/evaluation/test_documents/)
+curl -F "file=@ocr/evaluation/test_documents/invoice_test.pdf" \
+     -F "document_id=smoke-1" -F "document_type=invoice" \
+     https://api.example.com/documents/upload
+
+# 3. Re-run until status is no longer "processing", then inspect the fields
+curl https://api.example.com/documents/smoke-1
+```
+
+Then open `https://app.example.com`, confirm the transaction list loads,
+upload a document, and check the original appears beside its extracted
+fields. The browser's developer tools should show **no CORS errors**.
+
+### 10. Upgrading
+
+```bash
+cd /opt/tdi && sudo -u tdi git pull
+sudo -u tdi .venv/bin/pip install -r requirements.txt
+sudo -u tdi .venv/bin/python -m backend.init_db       # adds any new columns
+sudo systemctl restart tdi-backend
+# rebuild and copy the frontend (step 7) if frontend/ changed
+```
+
+The backend does not hot-reload; restart it after every update. There is no
+migration tool: `init_db` only adds new nullable columns, and anything more
+involved needs Alembic.
+
+### Alternative: Docker
+
+If you'd rather ship containers, this is a minimal equivalent. Save as
+`Dockerfile` in the repo root:
+
+```dockerfile
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgl1 libglib2.0-0 libpq5 && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+EXPOSE 8000
+# init_db is idempotent, so it is safe to run on every start
+CMD ["sh", "-c", "python -m backend.init_db && uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 1"]
+```
+
+and `docker-compose.yml`:
+
+```yaml
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: tdi
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: tdi
+    volumes: [pgdata:/var/lib/postgresql/data]
+  api:
+    build: .
+    env_file: .env                 # GROQ_API_KEY, GEMINI_API_KEY, thresholds...
+    environment:
+      DATABASE_URL: postgresql+psycopg2://tdi:${DB_PASSWORD}@db:5432/tdi
+    depends_on: [db]
+    ports: ["127.0.0.1:8000:8000"]
+    volumes:
+      - uploads:/app/uploads       # original files: must persist
+      - paddlex:/root/.paddlex     # OCR models: avoids re-download on rebuild
+volumes: { pgdata: {}, uploads: {}, paddlex: {} }
+```
+
+Set `CORS_ALLOWED_ORIGINS` in the `.env` the container reads (step 4). You
+still need nginx, TLS and authentication in front (step 7), and the frontend
+build served as static files.
+
+### Production checklist
+
+- [ ] Authentication in front of both frontend and API
+- [ ] `CORS_ALLOWED_ORIGINS` set to the real frontend origin
+- [ ] `DATABASE_URL` points at PostgreSQL; `init_db` ran cleanly
+- [ ] Paid `GROQ_API_KEY` / `GEMINI_API_KEY` set in `.env` (mode `600`, never committed)
+- [ ] Backend started from the project directory, one worker, bound to localhost
+- [ ] Frontend built with the production `VITE_API_BASE_URL` and mock mode off
+- [ ] HTTPS on both hostnames; nginx `client_max_body_size` of 25m or more
+- [ ] `uploads/` and the database backed up on a schedule
+- [ ] Smoke test passed (step 9)
+
+### Know before you go live
+
+- **Documents in flight are lost on restart.** Processing runs inside the API
+  process. If it restarts mid-document, that document stays in `processing`
+  and must be re-uploaded.
+- **One server, one process.** Scanned pages are slow and OCR shares the
+  API's process. Scaling out means moving OCR to a job queue (Celery/RQ plus
+  a worker), which is not built yet.
+- **No migrations tool.** Schema changes beyond additive nullable columns
+  require adding Alembic.
+- **Document content leaves your network.** Page text goes to Groq and page
+  images go to Gemini. If that is not acceptable, point `TEXT_LLM_BASE_URL`
+  at a self-hosted model (see [Configuration](#configuration)). The Gemini
+  vision path has no self-hosted substitute today.
+
 ## Configuration
 
 Every setting lives in `.env` (see `.env.example` for the full,
@@ -337,6 +685,7 @@ commented list). The main ones:
 | `OCR_FALLBACK_CONFIDENCE_THRESHOLD`, `OCR_LOW_CONFIDENCE_TEXT_RATIO` | The thresholds that decide whether a document is trusted enough to extract from its OCR text, or needs to go to the vision path |
 | `VISION_FIRST_DOCUMENT_TYPES` | Document types that always go straight to the vision path (default: `grn`, since neat handwriting can still garble a table even at high OCR confidence) |
 | `HSN_PRIORITY_CHAPTERS` | GST chapters this business actually trades in, which rank above unrelated look-alikes in item suggestions |
+| `CORS_ALLOWED_ORIGINS` | Browser origins allowed to call the API, comma-separated (default: the local Vite dev server). Set this to your frontend's origin in production |
 | `PRINTED_FIELDS_PROVIDER` | Whether the full printed-field listing gets its own Gemini call (`gemini`, the default, most complete) or reuses the main model's answer (`same`, cheaper/faster) |
 
 API keys are read from the environment only, are never logged, and `.env`
