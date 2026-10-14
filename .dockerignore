@@ -1,0 +1,12 @@
+# Keep secrets, local data and bulk out of the image (COPY . . copies everything)
+.env
+.git
+.claude
+**/__pycache__
+.venv
+*.db
+uploads
+frontend/node_modules
+frontend/dist
+ocr/evaluation/test_documents
+docs/SESSION_HANDOFF.md

@@ -358,7 +358,11 @@ or queue.
 
 - Linux (Ubuntu 22.04/24.04 assumed below) with outbound HTTPS to
   `api.groq.com`, `generativelanguage.googleapis.com`, and, on the very
-  first scan only, the hosts PaddleOCR downloads its models from.
+  first scan only, the hosts PaddleOCR downloads its models from
+  (`paddle-model-ecology.bj.bcebos.com`, `modelscope.cn`,
+  `git.aistudio.baidu.com`; about 180 MB in total). A firewall or
+  TLS-intercepting proxy that blocks these makes every scan fail, so step 5
+  checks it before go-live.
 - **Sizing:** PaddleOCR runs on CPU and loads several models into memory.
   Start with 4 vCPU / 8 GB RAM and 20 GB of disk, then measure. A scanned
   page takes on the order of a minute on CPU (see
@@ -368,13 +372,14 @@ or queue.
 ```bash
 sudo apt update
 sudo apt install -y python3.12 python3.12-venv python3-pip git nginx \
-    postgresql libpq-dev libgl1 libglib2.0-0 certbot python3-certbot-nginx
+    postgresql libpq-dev libgl1 libglib2.0-0 libgomp1 certbot python3-certbot-nginx
 # Node.js 20+ is only needed to BUILD the frontend (do it here or in CI)
 curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt install -y nodejs
 ```
 
-(`libgl1` and `libglib2.0-0` are required by OpenCV, which PaddleOCR imports.
-On Ubuntu 22.04 you may need the `deadsnakes` PPA for Python 3.12.)
+(`libgl1` and `libglib2.0-0` are required by OpenCV, and `libgomp1` by
+PaddlePaddle; minimal server images often lack all three, and without
+`libgomp1` the first scanned upload fails. On Ubuntu 22.04 you may need the `deadsnakes` PPA for Python 3.12.)
 
 ### 2. Get the code and create a service user
 
@@ -463,6 +468,10 @@ go-live:
 ```bash
 sudo -u tdi .venv/bin/python -c "from ocr.main import ocr_engine; print('OCR engine ready')"
 ```
+
+If this fails with `CERTIFICATE_VERIFY_FAILED`, a proxy is intercepting TLS:
+point `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` at your proxy's CA bundle, or
+copy a populated `~/.paddlex` from another machine.
 
 ### 6. Run the backend as a service
 
@@ -605,7 +614,7 @@ If you'd rather ship containers, this is a minimal equivalent. Save as
 ```dockerfile
 FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libgl1 libglib2.0-0 libpq5 && rm -rf /var/lib/apt/lists/*
+        libgl1 libglib2.0-0 libgomp1 libpq5 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -626,12 +635,21 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       POSTGRES_DB: tdi
     volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tdi -d tdi"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
   api:
     build: .
     env_file: .env                 # GROQ_API_KEY, GEMINI_API_KEY, thresholds...
     environment:
       DATABASE_URL: postgresql+psycopg2://tdi:${DB_PASSWORD}@db:5432/tdi
-    depends_on: [db]
+    depends_on:
+      db:
+        condition: service_healthy   # wait until Postgres accepts connections
+    restart: unless-stopped
     ports: ["127.0.0.1:8000:8000"]
     volumes:
       - uploads:/app/uploads       # original files: must persist
@@ -639,7 +657,18 @@ services:
 volumes: { pgdata: {}, uploads: {}, paddlex: {} }
 ```
 
-Set `CORS_ALLOWED_ORIGINS` in the `.env` the container reads (step 4). You
+Save `.dockerignore` (shipped in the repo) alongside it: without it,
+`COPY . .` bakes your `.env` (API keys), database files and uploads into the
+image. Add `DB_PASSWORD=...` to the same `.env` (Compose reads it
+automatically) and set `CORS_ALLOWED_ORIGINS` there too (step 4).
+
+```bash
+docker compose build && docker compose up -d
+curl http://127.0.0.1:8000/health
+```
+
+The first scanned upload downloads the OCR models (see step 5), so expect
+it to be slow once; the `paddlex` volume keeps them across rebuilds. You
 still need nginx, TLS and authentication in front (step 7), and the frontend
 build served as static files.
 
