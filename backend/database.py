@@ -49,6 +49,19 @@ VISION_FIRST_DOCUMENT_TYPES = frozenset(
     if document_type.strip()
 )
 
+# Browser origins allowed to call this API (CORS). The defaults are the Vite
+# dev server; set CORS_ALLOWED_ORIGINS to the real frontend origin(s) in
+# production, comma-separated, exactly as the browser shows them
+# (scheme + host + port, no trailing slash).
+CORS_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(",")
+    if origin.strip()
+]
+
 if not DATABASE_URL:
     raise ValueError("DATABASE_URL is not set in the .env file")
 

@@ -23,6 +23,7 @@ from pathlib import Path
 from backend.database import (
     get_db,
     SessionLocal,
+    CORS_ALLOWED_ORIGINS,
     CONFIDENCE_THRESHOLD,
     OCR_FALLBACK_CONFIDENCE_THRESHOLD,
     OCR_LOW_CONFIDENCE_TEXT_RATIO,
@@ -66,14 +67,11 @@ app = FastAPI(
 
 logger = logging.getLogger(__name__)
 
-# Allow the Vite dev server to call this API from a
-# different origin during local development.
+# Origins allowed to call this API from a browser. Defaults to the Vite
+# dev server; set CORS_ALLOWED_ORIGINS for a deployed frontend.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173"
-    ],
+    allow_origins=CORS_ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"]
