@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from rapidfuzz import fuzz, process
 
+import inspect
 import json
 import logging
 import shutil
@@ -192,32 +193,17 @@ def create_document(
 
 # --------------------------------------------------
 # FIELD EXTRACTION + SMART ROUTING
-#
-# extract_document() (extraction/extractor.py) is the shared
-# LLM+rules extractor also used outside the backend. It always
-# returns a full field set per document type, including fields
-# it could not find, each with a confidence score and a reason.
-# We keep every field (not just found ones) so the reviewer
-# dashboard can show what is missing, not just what was found.
-#
-# route_extraction() decides, per document, whether the OCR text
-# was trustworthy enough to extract from directly (the common,
-# cheap path) or whether the document should instead go through
-# Gemini's vision fallback: sent the original image directly, so
-# a handwritten or badly scanned document is read the way a
-# person would rather than inheriting the OCR engine's mistakes.
 # --------------------------------------------------
 
 def _fields_from_result(
     result: ExtractionResult,
     ocr_result: ocr.OCRResult
 ) -> dict:
+
     return {
         name: {
             "value": field.value,
             "confidence": field.confidence,
-            # How well OCR read this value (None if it isn't in the OCR
-            # text, e.g. read from the image by the vision path).
             "ocr": field_ocr(
                 ocr_result.text,
                 ocr_result.char_confidences,
@@ -233,6 +219,7 @@ def _printed_from_result(
     result: ExtractionResult,
     ocr_result: ocr.OCRResult
 ) -> list:
+
     return [
         {
             "section": printed.section,
@@ -253,12 +240,11 @@ def _items_from_result(
     result: ExtractionResult,
     ocr_result: ocr.OCRResult
 ) -> list:
+
     return [
         {
             **item.model_dump(exclude={"confidence"}),
             "confidence": item.confidence,
-            # How clearly the item's name was read - the cell a reviewer
-            # most often has to fix.
             "ocr": field_ocr(
                 ocr_result.text,
                 ocr_result.char_confidences,
@@ -269,19 +255,46 @@ def _items_from_result(
     ]
 
 
+# --------------------------------------------------
+# OCR RELIABILITY CHECK
+# --------------------------------------------------
+
 def ocr_is_unreliable(ocr_result: ocr.OCRResult) -> bool:
     """
-    Whether the OCR text is too unreliable to extract from, so the
-    original image should go to Gemini instead: either the whole page
-    read poorly, or a large share of the text came from low-confidence
-    lines (handwriting, which a printed letterhead hides in the average).
+    Determine whether OCR text should use Gemini Vision fallback.
+
+    IndicOCR does not provide comparable character-recognition
+    confidence. Its extracted text is therefore passed directly
+    to the normal extraction pipeline.
     """
+
+    provider = getattr(ocr_result, "provider", "paddle")
+
+    # IndicOCR has no comparable OCR confidence score.
+    # Do not classify its output as unreliable merely because
+    # confidence is None.
+    if provider == "indic_ocr":
+        return False
+
+    # Missing confidence from other providers remains a reason
+    # to use the conservative fallback.
+    if (
+        ocr_result.confidence is None
+        or ocr_result.low_confidence_text_ratio is None
+    ):
+        return True
 
     return (
         ocr_result.confidence < OCR_FALLBACK_CONFIDENCE_THRESHOLD
-        or ocr_result.low_confidence_text_ratio > OCR_LOW_CONFIDENCE_TEXT_RATIO
+        or
+        ocr_result.low_confidence_text_ratio
+        > OCR_LOW_CONFIDENCE_TEXT_RATIO
     )
 
+
+# --------------------------------------------------
+# EXTRACTION ROUTING
+# --------------------------------------------------
 
 def route_extraction(
     ocr_result: ocr.OCRResult,
@@ -289,39 +302,72 @@ def route_extraction(
     file_path: str
 ) -> tuple[ExtractionResult, str]:
     """
-    Extract one document, routing to the Gemini vision fallback when the
-    OCR text can't be trusted.
+    Extract document fields using OCR text or Gemini Vision.
 
-    Returns (result, source_engine) - source_engine is stored on the
-    document for provenance (and for a future training-data export).
+    Successful IndicOCR output goes directly to text extraction,
+    including handwritten GRNs and Indian-language documents.
+
+    Existing PaddleOCR behaviour and Gemini fallbacks are retained.
     """
 
     resolved_type = coerce_document_type(document_type)
+
+    provider = getattr(ocr_result, "provider", "paddle")
+    is_indic_ocr = provider == "indic_ocr"
+
+    # Preserve existing vision-first behaviour for other OCR providers.
+    # Do not override a successful IndicOCR result just because the
+    # document type is normally treated as handwriting-prone.
     vision_first = (
-        resolved_type is not None
+        not is_indic_ocr
+        and resolved_type is not None
         and resolved_type.value in VISION_FIRST_DOCUMENT_TYPES
     )
-    unreliable_ocr = vision_first or ocr_is_unreliable(ocr_result)
 
-    logger.info(
-        "OCR for %s: page confidence %.3f, low-confidence text %.0f%% -> %s",
-        document_type,
-        ocr_result.confidence,
-        ocr_result.low_confidence_text_ratio * 100,
-        (
-            "vision (handwritten form type)" if vision_first
-            else "vision fallback" if unreliable_ocr
-            else "OCR-text extraction"
-        )
+    unreliable_ocr = (
+        vision_first or ocr_is_unreliable(ocr_result)
     )
 
-    # Extracting from untrustworthy OCR text would faithfully copy its
-    # misreadings (the grounding check only accepts values present in
-    # that text), so skip straight to the image when the OCR is poor.
-    # Passing the page confidence lets the extractor lower field
-    # confidence when the OCR itself was weak.
-    ocr_payload = {"text": ocr_result.text, "confidence": ocr_result.confidence}
+    confidence_label = (
+        f"{ocr_result.confidence:.3f}"
+        if ocr_result.confidence is not None
+        else "not reported"
+    )
 
+    low_confidence_label = (
+        f"{ocr_result.low_confidence_text_ratio * 100:.0f}%"
+        if ocr_result.low_confidence_text_ratio is not None
+        else "not reported"
+    )
+
+    selected_path = (
+        "IndicOCR text extraction"
+        if is_indic_ocr
+        else "vision (handwritten form type)"
+        if vision_first
+        else "vision fallback"
+        if unreliable_ocr
+        else "OCR-text extraction"
+    )
+
+    logger.info(
+        "OCR for %s | provider=%s | confidence=%s | "
+        "low-confidence text=%s | route=%s",
+        document_type,
+        provider,
+        confidence_label,
+        low_confidence_label,
+        selected_path
+    )
+
+    # OCR confidence is None when it is not supplied by the provider.
+    ocr_payload = {
+        "text": ocr_result.text,
+        "confidence": ocr_result.confidence
+    }
+
+    # Extract directly from OCR text when it is reliable or comes
+    # from IndicOCR.
     text_result = None if unreliable_ocr else extract_document(
         ocr_payload,
         document_type
@@ -332,33 +378,51 @@ def route_extraction(
         or text_result.extraction_status is ExtractionStatus.FAILED
     )
 
+    # Gemini remains available if text extraction genuinely fails.
     if needs_fallback:
-        try:
-            vision_result = gemini_extract_from_image(file_path, document_type)
 
-            if vision_result.extraction_status is not ExtractionStatus.FAILED:
-                return vision_result, f"vision+{vision_result.model or 'gemini'}"
+        try:
+            vision_result = gemini_extract_from_image(
+                file_path,
+                document_type
+            )
+
+            if (
+                vision_result.extraction_status
+                is not ExtractionStatus.FAILED
+            ):
+                return (
+                    vision_result,
+                    f"vision+{vision_result.model or 'gemini'}"
+                )
 
         except LLMError as error:
+
             logger.warning(
-                "vision fallback unavailable for %s (%s), using OCR-text result",
+                "Vision fallback unavailable for %s (%s), "
+                "using OCR-text result",
                 document_type,
                 sanitize_error(error)
             )
 
-    # Vision didn't run or produced nothing - extracting from even poor
-    # OCR text beats returning nothing; the reviewer sees low confidences.
+    # If vision was unavailable or returned no usable result,
+    # preserve the OCR-text extraction path.
     if text_result is None:
-        text_result = extract_document(ocr_payload, document_type)
+        text_result = extract_document(
+            ocr_payload,
+            document_type
+        )
 
-    # text_result.model is only set when a language model actually
-    # contributed fields, so the label reflects what produced them rather
-    # than what was attempted.
     text_engine = (
         f"ocr_text+{text_result.model}"
         if text_result.model
         else "ocr_text_rules_only"
     )
+
+    # Record IndicOCR as the OCR provider in the source label.
+    if is_indic_ocr:
+        text_engine = f"indic_ocr+{text_engine}"
+
     return text_result, text_engine
 
 
@@ -436,8 +500,6 @@ def upload_document(
         exist_ok=True
     )
 
-    # Prefix with document_id so two uploads that happen to share
-    # an original filename don't overwrite each other on disk.
     file_path = (
         upload_directory
         / f"{document_id}_{file.filename}"
@@ -450,24 +512,29 @@ def upload_document(
             buffer
         )
 
-    # Trust the bytes, not the name: a JPEG saved as ".pdf" (phone apps
-    # and scanners do this) would otherwise be sent to the PDF reader and
-    # to Gemini as a PDF. Store it under its real type.
+    # Trust the actual file bytes rather than only its extension.
     actual_extension = ocr.sniff_extension(str(file_path))
 
     if actual_extension is None:
         file_path.unlink(missing_ok=True)
+
         raise HTTPException(
             status_code=400,
             detail="The file is not a readable PDF, JPG or PNG"
         )
 
-    claimed_extension = ".jpg" if file_extension == ".jpeg" else file_extension
+    claimed_extension = (
+        ".jpg" if file_extension == ".jpeg" else file_extension
+    )
+
     content_type = file.content_type
 
     if actual_extension != claimed_extension:
+
         corrected_path = file_path.with_suffix(actual_extension)
+
         file_path.replace(corrected_path)
+
         file_path = corrected_path
         file_extension = actual_extension
         content_type = REAL_CONTENT_TYPES[actual_extension]
@@ -494,9 +561,8 @@ def upload_document(
 
         transaction_db_id = transaction.id
 
-        # Re-uploading a type that already exists for this
-        # transaction replaces it, rather than adding another
-        # document of the same type alongside it.
+        # Re-uploading the same document type in a transaction
+        # replaces the previous document of that type.
         crud.delete_documents_by_transaction_and_type(
             db,
             transaction_db_id,
@@ -505,11 +571,6 @@ def upload_document(
 
     # --------------------------------------------------
     # DOCUMENT DATA
-    #
-    # Created immediately with status="processing" and no OCR/fields
-    # yet - the slow work (OCR, then extraction/routing, each of
-    # which may call an external model) happens in the background
-    # task dispatched below, so the upload request returns quickly.
     # --------------------------------------------------
 
     document_data = DocumentCreate(
@@ -564,10 +625,6 @@ def upload_document(
 
 # --------------------------------------------------
 # BACKGROUND PROCESSING: OCR -> ROUTE -> EXTRACT -> SAVE
-#
-# Runs after the upload response has already been sent. Uses its own
-# DB session, since the request-scoped one from Depends(get_db) is
-# closed once the request finishes.
 # --------------------------------------------------
 
 def process_document_background(
@@ -583,12 +640,41 @@ def process_document_background(
 
         if document is None:
             logger.warning(
-                "document %s vanished before background processing ran",
+                "Document %s vanished before background processing ran",
                 document_id
             )
             return
 
-        ocr_result = ocr.run_ocr(file_path)
+        # Pass document_type to the updated OCR router.
+        # Keep compatibility with existing one-argument test doubles.
+        run_ocr_parameters = inspect.signature(
+            ocr.run_ocr
+        ).parameters
+
+        supports_document_type = (
+            "document_type" in run_ocr_parameters
+            or any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in run_ocr_parameters.values()
+            )
+        )
+
+        if supports_document_type:
+
+            ocr_result = ocr.run_ocr(
+                file_path,
+                document_type=document_type
+            )
+
+        else:
+
+            ocr_result = ocr.run_ocr(file_path)
+
+        logger.info(
+            "Document %s OCR provider: %s",
+            document_id,
+            getattr(ocr_result, "provider", "paddle")
+        )
 
         result, source_engine = route_extraction(
             ocr_result,
@@ -596,7 +682,10 @@ def process_document_background(
             file_path
         )
 
-        extracted_fields = _fields_from_result(result, ocr_result)
+        extracted_fields = _fields_from_result(
+            result,
+            ocr_result
+        )
 
         crud.update_document_after_processing(
             db,
@@ -638,21 +727,37 @@ def process_document_background(
             )
         ]
 
-        document.status = "needs_review" if low_confidence_fields else "processed"
+        document.status = (
+            "needs_review"
+            if low_confidence_fields
+            else "processed"
+        )
+
         db.commit()
+
+        logger.info(
+            "Document %s processing completed. Status=%s, source_engine=%s",
+            document_id,
+            document.status,
+            source_engine
+        )
 
     except Exception as error:
 
         logger.exception(
-            "background processing failed for document %s",
+            "Background processing failed for document %s",
             document_id
         )
 
         db.rollback()
 
-        document = crud.get_document(db, document_id)
+        document = crud.get_document(
+            db,
+            document_id
+        )
 
         if document is not None:
+
             crud.mark_document_failed(
                 db,
                 document,
@@ -667,19 +772,35 @@ def process_document_background(
 # SERIALIZATION HELPERS
 # --------------------------------------------------
 
-def _serialize_ocr(document, include_char_confidences: bool):
-    # A failed document holds its error message in raw_ocr_text and has no
-    # OCR confidence: there is no OCR to report (its status says "failed").
-    if document.raw_ocr_text is None or document.ocr_confidence is None:
+def _serialize_ocr(
+    document,
+    include_char_confidences: bool
+):
+    """
+    Return OCR text even when the OCR provider does not report confidence.
+
+    Failed documents are excluded using their status, not their
+    confidence value. This distinction is essential for IndicOCR.
+    """
+
+    if (
+        document.raw_ocr_text is None
+        or document.status == "failed"
+    ):
         return None
 
-    char_confidences = json.loads(document.ocr_char_confidences or "[]")
+    char_confidences = json.loads(
+        document.ocr_char_confidences or "[]"
+    )
 
     ocr_data = {
         "raw_text": document.raw_ocr_text,
         "ocr_confidence": document.ocr_confidence,
         "low_confidence_text_ratio": document.ocr_low_confidence_ratio,
-        **document_summary(document.raw_ocr_text, char_confidences),
+        **document_summary(
+            document.raw_ocr_text,
+            char_confidences
+        ),
     }
 
     if include_char_confidences:
@@ -689,17 +810,22 @@ def _serialize_ocr(document, include_char_confidences: bool):
 
 
 def _serialize_field_ocr(field):
+
     if field.ocr_confidence is None:
         return None
 
     return {
         "confidence": field.ocr_confidence,
         "min_char_confidence": field.ocr_min_char_confidence,
-        "span": [field.ocr_span_start, field.ocr_span_end],
+        "span": [
+            field.ocr_span_start,
+            field.ocr_span_end
+        ],
     }
 
 
 def _serialize_line_item(item):
+
     return {
         "position": item.position,
         "description": item.description,
@@ -713,6 +839,10 @@ def _serialize_line_item(item):
     }
 
 
+# --------------------------------------------------
+# DOCUMENT SERIALIZATION
+# --------------------------------------------------
+
 def serialize_document(
     document,
     transaction_id: str | None = None,
@@ -720,10 +850,14 @@ def serialize_document(
 ):
     """
     include_details adds what only the single-document view needs:
-    per-character OCR confidences, every printed field and the line items.
+    per-character OCR confidences, every printed field and line items.
     """
 
-    key_fields = [field for field in document.fields if field.kind != "printed"]
+    key_fields = [
+        field
+        for field in document.fields
+        if field.kind != "printed"
+    ]
 
     serialized = {
         "document_id": document.document_id,
@@ -745,7 +879,10 @@ def serialize_document(
             "file_type": document.file_type
         },
 
-        "ocr": _serialize_ocr(document, include_details),
+        "ocr": _serialize_ocr(
+            document,
+            include_details
+        ),
 
         "fields": {
             field.field_name: {
@@ -753,8 +890,6 @@ def serialize_document(
                 "confidence": field.confidence,
                 "unit": field.unit,
                 "currency": field.currency,
-                # Decided here, from the one configured threshold, so the
-                # UI and the document status can't disagree.
                 "needs_review": (
                     field.confidence is None
                     or field.confidence < CONFIDENCE_THRESHOLD
@@ -769,6 +904,7 @@ def serialize_document(
     }
 
     if include_details:
+
         serialized["printed_fields"] = [
             {
                 "field_name": field.field_name,
@@ -779,18 +915,25 @@ def serialize_document(
                 "ocr": _serialize_field_ocr(field),
             }
             for field in sorted(
-                (f for f in document.fields if f.kind == "printed"),
-                key=lambda f: f.position
+                (
+                    field
+                    for field in document.fields
+                    if field.kind == "printed"
+                ),
+                key=lambda field: field.position
             )
         ]
+
         serialized["line_items"] = [
-            _serialize_line_item(item) for item in document.line_items
+            _serialize_line_item(item)
+            for item in document.line_items
         ]
 
     return serialized
 
 
 def serialize_transaction(transaction):
+
     return {
         "transaction_id": transaction.transaction_id,
         "status": transaction.status,
@@ -830,7 +973,10 @@ def get_document(
             detail="Document not found"
         )
 
-    return serialize_document(document, include_details=True)
+    return serialize_document(
+        document,
+        include_details=True
+    )
 
 
 # --------------------------------------------------
@@ -865,9 +1011,8 @@ def get_document_file(
             detail="Source file not found"
         )
 
-    # inline, not attachment: the review UI embeds this in an <iframe>
-    # (PDF) / <img>, and "attachment" makes the browser download a PDF
-    # instead of rendering it in the side-by-side preview.
+    # Keep inline content disposition so the review UI can display
+    # PDFs and images beside the extracted document fields.
     return FileResponse(
         document.file_path,
         media_type=document.file_type or None,
@@ -1016,10 +1161,9 @@ def create_correction(
         original_confidence=field.confidence
     )
 
-    # A human-confirmed value is exactly the kind of "known good" value
-    # worth suggesting the next time a similar one is extracted (e.g. a
-    # GSTIN with one mistyped character).
+    # Save reviewer-confirmed reference values for future suggestions.
     if correction_data.field_name in MASTER_DATA_FIELDS:
+
         crud.upsert_master_value(
             db,
             field_name=correction_data.field_name,
@@ -1052,17 +1196,33 @@ def update_line_item(
     db: Session = Depends(get_db)
 ):
 
-    document = crud.get_document(db, document_id)
+    document = crud.get_document(
+        db,
+        document_id
+    )
 
     if document is None:
-        raise HTTPException(status_code=404, detail="Document not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
 
-    item = crud.get_line_item(db, document, position)
+    item = crud.get_line_item(
+        db,
+        document,
+        position
+    )
 
     if item is None:
-        raise HTTPException(status_code=404, detail="Line item not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Line item not found"
+        )
 
-    changes = update.model_dump(exclude_unset=True, exclude={"corrected_by"})
+    changes = update.model_dump(
+        exclude_unset=True,
+        exclude={"corrected_by"}
+    )
 
     item = crud.update_line_item(
         db,
@@ -1072,9 +1232,9 @@ def update_line_item(
         corrected_by=update.corrected_by
     )
 
-    # A reviewer-confirmed item name and its HSN code become a suggestion
-    # for the next document that misreads that item.
+    # Learn reviewer-confirmed item descriptions and HSN codes.
     if item.description and item.hsn_code:
+
         crud.upsert_master_value(
             db,
             field_name="item",
@@ -1086,19 +1246,7 @@ def update_line_item(
 
 
 # --------------------------------------------------
-# MASTER VALUE SUGGESTIONS
-#
-# Fuzzy-matches an extracted value (e.g. a GSTIN OCR may have gotten
-# one character wrong) against previously human-confirmed values for
-# that field, so a reviewer can pick the likely-correct one from a
-# dropdown instead of retyping it. The candidate pool is expected to
-# stay small (it only grows from corrections, or a future bulk import),
-# so ranking in Python rather than in the database is simplest.
-#
-# Only reference data that recurs across documents is suggested.
-# Per-document values (invoice/PO/GRN numbers, dates, amounts,
-# quantities) are unique each time, so "similar past values" for them
-# would just be wrong answers that look plausible.
+# MASTER DATA FIELDS
 # --------------------------------------------------
 
 MASTER_DATA_FIELDS = frozenset({
@@ -1112,6 +1260,10 @@ MASTER_DATA_FIELDS = frozenset({
     "vehicle_number",
 })
 
+
+# --------------------------------------------------
+# MASTER VALUE SUGGESTIONS
+# --------------------------------------------------
 
 @app.get("/master-values/suggest")
 def suggest_master_values(
@@ -1128,19 +1280,28 @@ def suggest_master_values(
     ):
         return {"suggestions": []}
 
-    candidates = crud.get_master_values_for_field(db, field_name)
+    candidates = crud.get_master_values_for_field(
+        db,
+        field_name
+    )
 
     if not candidates:
         return {"suggestions": []}
 
     matches = process.extract(
         query.strip(),
-        {candidate.id: candidate.value for candidate in candidates},
+        {
+            candidate.id: candidate.value
+            for candidate in candidates
+        },
         scorer=fuzz.WRatio,
         limit=limit
     )
 
-    by_id = {candidate.id: candidate for candidate in candidates}
+    by_id = {
+        candidate.id: candidate
+        for candidate in candidates
+    }
 
     return {
         "suggestions": [
@@ -1156,11 +1317,6 @@ def suggest_master_values(
 
 # --------------------------------------------------
 # ITEM SUGGESTIONS (item name -> HSN code)
-#
-# For a line item's description as read ("main"), the likely items with
-# their HSN codes ("Maize", 1005): this company's reviewer-confirmed items,
-# the major agri commodities and the official GST HSN/SAC directory (see
-# backend/hsn.py). hsn is the code printed on the same line, if any.
 # --------------------------------------------------
 
 @app.get("/items/suggest")
@@ -1182,4 +1338,3 @@ def suggest_items(
             limit=max(1, min(limit, 20))
         )
     }
-

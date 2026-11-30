@@ -28,7 +28,7 @@ class DocumentSource(BaseModel):
 class OCRData(BaseModel):
     raw_text: str
     # Page-level average of line confidences.
-    ocr_confidence: float = Field(ge=0, le=1)
+    ocr_confidence: Optional[float] = Field(default=None, ge=0, le=1)
     # Share of the text read from low-confidence lines.
     low_confidence_text_ratio: Optional[float] = None
     # Character-weighted average, and share of doubtful characters.
