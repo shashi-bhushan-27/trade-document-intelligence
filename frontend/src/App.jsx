@@ -7,6 +7,7 @@ import {
 import "./App.css";
 
 import Header from "./components/Header";
+import MobileNavigation from "./components/MobileNavigation";
 import StatsBar from "./components/StatsBar";
 import TransactionSelector from "./components/TransactionSelector";
 import DocumentsPanel from "./components/DocumentsPanel";
@@ -514,6 +515,26 @@ function App() {
     "dashboard"
   );
 
+  // Shared appearance preference
+  const [theme, setTheme] = useState(() => {
+    try {
+      return window.localStorage.getItem("trade-doc-theme") === "dark"
+        ? "dark"
+        : "light";
+    } catch {
+      return "light";
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("trade-doc-theme", theme);
+    } catch {
+      // The application remains usable if browser storage is unavailable.
+    }
+  }, [theme]);
+
+
 
   /* =======================================================
      DASHBOARD
@@ -605,7 +626,28 @@ function App() {
   }
 
 
+  // Per-document upload and OCR progress.
+  const [
+    uploadStatusByType,
+    setUploadStatusByType,
+  ] = useState({});
+
+  function updateUploadStatus(documentType, updates) {
+    setUploadStatusByType((current) => ({
+      ...current,
+      [documentType]: {
+        ...(current[documentType] || {}),
+        ...updates,
+      },
+    }));
+  }
+
+  const [mobileSourcePickerRequest, setMobileSourcePickerRequest] = useState(null);
+
   const fileInputRef =
+    useRef(null);
+
+  const cameraInputRef =
     useRef(null);
 
 
@@ -1380,9 +1422,27 @@ function App() {
      FILE PICKER
   ========================================================= */
 
+  function requestReplacementUpload(documentType) {
+    const isMobile =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(max-width: 750px)").matches
+        : window.innerWidth <= 750;
+
+    if (isMobile) {
+      setMobileSourcePickerRequest({
+        documentType,
+        requestId: Date.now(),
+      });
+      return;
+    }
+
+    openFilePicker(documentType, "files");
+  }
+
+
   function openFilePicker(
-    documentType =
-      "invoice"
+    documentType = "invoice",
+    source = "files"
   ) {
 
     if (uploadingTypes.has(documentType)) {
@@ -1392,19 +1452,16 @@ function App() {
       return;
     }
 
-    setPendingDocumentType(
-      documentType
-    );
+    setPendingDocumentType(documentType);
 
+    const inputRef =
+      source === "camera"
+        ? cameraInputRef
+        : fileInputRef;
 
-    if (
-      fileInputRef.current
-    ) {
-
-      fileInputRef.current.value =
-        "";
-
-      fileInputRef.current.click();
+    if (inputRef.current) {
+      inputRef.current.value = "";
+      inputRef.current.click();
     }
   }
 
@@ -1471,10 +1528,14 @@ function App() {
       `DOC-${Date.now()}`;
 
 
-    markUploading(
-      documentType,
-      true
-    );
+    markUploading(documentType, true);
+
+    updateUploadStatus(documentType, {
+      stage: "uploading",
+      progress: 0,
+      fileName: file.name,
+      error: null,
+    });
 
 
     try {
@@ -1483,16 +1544,23 @@ function App() {
          1. POST /documents/upload
       ========================================= */
 
-      const uploadResult =
-        await uploadDocument(
-          file,
+      const uploadResult = await uploadDocument(
+        file,
+        transactionId,
+        documentType,
+        documentId,
+        (percentage) => {
+          updateUploadStatus(documentType, {
+            stage: "uploading",
+            progress: percentage,
+          });
+        }
+      );
 
-          transactionId,
-
-          documentType,
-
-          documentId
-        );
+      updateUploadStatus(documentType, {
+        stage: "processing",
+        progress: null,
+      });
 
 
       console.log(
@@ -1517,10 +1585,9 @@ function App() {
           documentId
         );
 
-      if (processed?.status === "failed") {
-        alert(
-          "OCR/extraction failed for this document. " +
-            "Check the backend log, then re-upload it."
+      if (String(processed?.status || "").toLowerCase() === "failed") {
+        throw new Error(
+          "OCR/extraction failed for this document. Check the backend log, then retry."
         );
       }
 
@@ -1644,11 +1711,23 @@ function App() {
       );
 
 
+      updateUploadStatus(documentType, {
+        stage: "completed",
+        progress: 100,
+        error: null,
+      });
+
       console.log(
         "Upload and backend processing completed successfully."
       );
 
     } catch (error) {
+
+      updateUploadStatus(documentType, {
+        stage: "failed",
+        progress: null,
+        error: error.message || "Document upload failed.",
+      });
 
       console.error(
         "Document upload failed:",
@@ -1706,18 +1785,27 @@ function App() {
   ========================================================= */
 
   return (
-    <div className="app">
+    <div className="app" data-theme={theme}>
 
       {/* Direct file picker */}
 
+      {/* PDF and image selection */}
       <input
         ref={fileInputRef}
         type="file"
-        accept=".pdf,.png,.jpg,.jpeg,.webp"
+        accept=".pdf,.png,.jpg,.jpeg"
         className="hidden-file-input"
-        onChange={
-          handleFileSelected
-        }
+        onChange={handleFileSelected}
+      />
+
+      {/* Rear camera capture on supported mobile browsers */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/jpeg,image/png"
+        capture="environment"
+        className="hidden-file-input"
+        onChange={handleFileSelected}
       />
 
 
@@ -1854,6 +1942,8 @@ function App() {
                 uploadingTypes
               }
 
+              uploadStatusByType={uploadStatusByType}
+
               onSelect={
                 loadDocument
               }
@@ -1861,6 +1951,8 @@ function App() {
               onUpload={
                 openFilePicker
               }
+
+              onReplace={requestReplacementUpload}
 
             />
 
@@ -2021,13 +2113,20 @@ function App() {
         {activeTab ===
           "settings" && (
 
-          <SettingsPanel />
+          <SettingsPanel theme={theme} onThemeChange={setTheme} />
 
         )}
 
       </main>
 
-    </div>
+      <MobileNavigation
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        onUpload={openFilePicker}
+        uploading={uploading}
+        sourcePickerRequest={mobileSourcePickerRequest}
+      />
+</div>
   );
 }
 

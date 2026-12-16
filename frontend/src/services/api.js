@@ -597,10 +597,19 @@ export async function uploadDocument(
   file,
   transactionId,
   documentType,
-  providedDocumentId
+  providedDocumentId,
+  onProgress = null
 ) {
   if (USE_MOCK_API) {
+    if (typeof onProgress === "function") {
+      onProgress(0);
+    }
+
     await delay(700);
+
+    if (typeof onProgress === "function") {
+      onProgress(100);
+    }
 
     const documentId =
       providedDocumentId ||
@@ -608,71 +617,89 @@ export async function uploadDocument(
         mockDocumentCounter++
       ).padStart(3, "0")}`;
 
-
     return {
-      document_id:
-        documentId,
-
-      transaction_id:
-        transactionId,
-
-      document_type:
-        documentType,
-
+      document_id: documentId,
+      transaction_id: transactionId,
+      document_type: documentType,
       source: {
-        filename:
-          file.name,
-
-        file_type:
-          file.type ||
-          "unknown",
+        filename: file.name,
+        file_type: file.type || "unknown",
       },
-
-      status:
-        "uploaded",
+      status: "uploaded",
     };
   }
 
+  const formData = new FormData();
 
-  const formData =
-    new FormData();
+  formData.append("file", file);
+  formData.append("document_id", providedDocumentId);
+  formData.append("transaction_id", transactionId);
+  formData.append("document_type", documentType);
 
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
 
-  formData.append(
-    "file",
-    file
-  );
+    xhr.open("POST", `${API_BASE_URL}/documents/upload`);
 
-
-  formData.append(
-    "document_id",
-    providedDocumentId
-  );
-
-
-  formData.append(
-    "transaction_id",
-    transactionId
-  );
-
-
-  formData.append(
-    "document_type",
-    documentType
-  );
-
-
-  return request(
-    "/documents/upload",
-    {
-      method: "POST",
-
-      body:
-        formData,
+    if (typeof onProgress === "function") {
+      onProgress(0);
     }
-  );
-}
 
+    xhr.upload.addEventListener("progress", (event) => {
+      if (!event.lengthComputable) {
+        return;
+      }
+
+      const percentage = Math.min(
+        100,
+        Math.max(0, Math.round((event.loaded / event.total) * 100))
+      );
+
+      if (typeof onProgress === "function") {
+        onProgress(percentage);
+      }
+    });
+
+    xhr.addEventListener("load", () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(
+          new Error(
+            xhr.responseText ||
+              `Request failed with status ${xhr.status}`
+          )
+        );
+        return;
+      }
+
+      if (xhr.status === 204) {
+        resolve(null);
+        return;
+      }
+
+      try {
+        resolve(JSON.parse(xhr.responseText));
+      } catch {
+        reject(
+          new Error("Server returned an invalid JSON response.")
+        );
+      }
+    });
+
+    xhr.addEventListener("error", () => {
+      reject(
+        new Error("Network error while uploading the document.")
+      );
+    });
+
+    xhr.addEventListener("abort", () => {
+      reject(
+        new Error("Document upload was cancelled.")
+      );
+    });
+
+    xhr.send(formData);
+  });
+}
 
 /* =========================================================
    2. WAIT FOR BACKGROUND PROCESSING

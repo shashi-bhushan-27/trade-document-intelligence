@@ -25,7 +25,7 @@ export default function LineItems({
         code is filled in for you. Every cell can be edited.
       </div>
 
-      <div className="table-wrapper">
+      <div className="table-wrapper line-items-table-wrapper">
         <table className="fields-table line-items-table">
 
           <thead>
@@ -48,12 +48,11 @@ export default function LineItems({
               items.map((item) => (
                 <tr key={item.position}>
 
-                  <td className="line-item-number">
+                  <td className="line-item-number" data-label="Item">
                     {item.position + 1}
                   </td>
 
-                  <td>
-                    <ItemSuggestionInput
+                  <td data-label="Description"><ItemSuggestionInput
                       value={item.cells.description}
                       hsnCode={item.cells.hsn_code}
                       label={`Item ${item.position + 1} description`}
@@ -69,7 +68,7 @@ export default function LineItems({
                   </td>
 
                   {PLAIN_COLUMNS.map((column) => (
-                    <td key={column.key}>
+                    <td key={column.key} data-label={column.label}>
                       <input
                         className="field-input compact"
                         value={item.cells[column.key]}

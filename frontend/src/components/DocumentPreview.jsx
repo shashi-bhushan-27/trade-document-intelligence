@@ -1,4 +1,4 @@
-import { FileWarning } from "lucide-react";
+import { ExternalLink, FileWarning } from "lucide-react";
 
 import { getDocumentFileUrl } from "../services/api";
 
@@ -38,6 +38,19 @@ export default function DocumentPreview({
       </div>
 
 
+      {document && fileUrl && (
+        <div className="document-preview-toolbar">
+          <a
+            href={fileUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="document-preview-open-link"
+          >
+            <ExternalLink size={16} />
+            Open full screen to zoom
+          </a>
+        </div>
+      )}
       <div className="document-preview">
 
         {!document ? (

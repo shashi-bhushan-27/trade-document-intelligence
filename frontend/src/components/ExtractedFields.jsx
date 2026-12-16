@@ -57,7 +57,7 @@ export default function ExtractedFields({
       )}
 
 
-      <div className="table-wrapper">
+      <div className="table-wrapper key-fields-table-wrapper">
 
         <table className="fields-table">
 
@@ -187,6 +187,94 @@ export default function ExtractedFields({
 
       </div>
 
+
+      {/* Mobile-friendly Key Fields cards */}
+      <div className="key-field-cards" aria-label="Key fields">
+
+        {fields.length === 0 ? (
+          <div className="empty-table">
+            No extracted fields available.
+          </div>
+        ) : (
+          fields.map((field) => {
+            const percentage = Math.round(
+              Number(field.confidence || 0) * 100
+            );
+
+            const needsReview = field.needsReview;
+
+            return (
+              <article className="key-field-card" key={field.key}>
+
+                <div className="key-field-card-heading">
+                  <span className="key-field-card-label">
+                    {field.label}
+                  </span>
+
+                  <span
+                    className={`key-field-card-status ${
+                      needsReview ? "needs-review" : "accepted"
+                    }`}
+                  >
+                    {needsReview ? "Needs review" : "Accepted"}
+                  </span>
+                </div>
+
+                <div className="key-field-card-value">
+                  <div className="field-with-adornment">
+
+                    {field.currency && (
+                      <span className="field-adornment">
+                        {field.currency === "INR" ? "₹" : field.currency}
+                      </span>
+                    )}
+
+                    <FieldSuggestionInput
+                      fieldKey={field.key}
+                      label={field.label}
+                      value={field.value}
+                      onChange={(value) =>
+                        onFieldChange(field.key, value)
+                      }
+                    />
+
+                    {field.unit && (
+                      <span className="field-adornment">
+                        {field.unit}
+                      </span>
+                    )}
+
+                  </div>
+                </div>
+
+                <div className="key-field-card-details">
+
+                  <div className="key-field-card-detail">
+                    <span className="key-field-card-caption">
+                      Confidence
+                    </span>
+
+                    <span className={needsReview ? "confidence low" : "confidence"}>
+                      {percentage}%
+                    </span>
+                  </div>
+
+                  <div className="key-field-card-detail key-field-card-ocr">
+                    <span className="key-field-card-caption">
+                      OCR read
+                    </span>
+
+                    <OcrRead ocrRead={field.ocrRead} />
+                  </div>
+
+                </div>
+
+              </article>
+            );
+          })
+        )}
+
+      </div>
     </section>
   );
 }

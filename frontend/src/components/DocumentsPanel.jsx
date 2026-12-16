@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   FileText,
   CheckCircle2,
@@ -18,9 +19,13 @@ export default function DocumentsPanel({
   documents = [],
   selectedDocumentId = null,
   uploadingTypes = new Set(),
+  uploadStatusByType = {},
   onSelect,
   onUpload,
+  onReplace,
 }) {
+  const [replacementTarget, setReplacementTarget] = useState(null);
+
   return (
     <section className="panel">
 
@@ -66,8 +71,20 @@ export default function DocumentsPanel({
               document.document_id ===
                 selectedDocumentId;
 
-            const busy =
-              uploadingTypes.has(type);
+            const uploadState = uploadStatusByType[type] || {};
+            const stage = uploadState.stage;
+
+            const busy = uploadingTypes.has(type);
+            const isUploading =
+              busy && (stage === "uploading" || !stage);
+            const isProcessing =
+              busy && stage === "processing";
+            const failed = stage === "failed";
+            const completed = stage === "completed";
+
+            const progress = Number.isFinite(uploadState.progress)
+              ? Math.max(0, Math.min(100, uploadState.progress))
+              : null;
 
             const cardClass = [
               "document-card",
@@ -122,45 +139,65 @@ export default function DocumentsPanel({
                 </div>
 
 
-                <div
+                                <div
                   className={
-                    busy
-                      ? "document-status processing"
-                      : uploaded
-                        ? "document-status uploaded"
-                        : "document-status not-uploaded"
+                    failed
+                      ? "document-status failed"
+                      : isUploading || isProcessing
+                        ? "document-status processing"
+                        : uploaded || completed
+                          ? "document-status uploaded"
+                          : "document-status not-uploaded"
                   }
-                  role={busy ? "status" : undefined}
+                  role={busy || failed ? "status" : undefined}
+                  aria-live="polite"
                 >
-
-                  {busy ? (
+                  {failed ? (
                     <>
-                      <Loader2
-                        size={13}
-                        className="spin"
-                      />
-                      Uploading & reading...
+                      <AlertCircle size={13} />
+                      Upload failed
                     </>
-                  ) : uploaded ? (
+                  ) : isUploading ? (
                     <>
-                      <CheckCircle2
-                        size={13}
-                      />
+                      <Loader2 size={13} className="spin" />
+                      {progress !== null
+                        ? `Uploading ${progress}%`
+                        : "Uploading..."}
+                    </>
+                  ) : isProcessing ? (
+                    <>
+                      <Loader2 size={13} className="spin" />
+                      Processing OCR...
+                    </>
+                  ) : uploaded || completed ? (
+                    <>
+                      <CheckCircle2 size={13} />
                       Uploaded
                     </>
                   ) : (
                     <>
-                      <AlertCircle
-                        size={13}
-                      />
+                      <AlertCircle size={13} />
                       Not uploaded
                     </>
                   )}
-
                 </div>
 
-
-                {document.fileName && (
+                {isUploading && progress !== null && (
+                  <div
+                    className="document-upload-progress"
+                    role="progressbar"
+                    aria-label="File upload progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={progress}
+                  >
+                    <div
+                      className="document-upload-progress-fill"
+                      style={{ width: `${progress}%` }}
+                    />
+                  </div>
+                )}
+{document.fileName && (
                   <div className="document-file">
                     {
                       document.fileName
@@ -170,15 +207,19 @@ export default function DocumentsPanel({
 
               </button>
 
+              {failed && uploadState.error && (
+                <div className="document-upload-error" role="alert">
+                  {uploadState.error}
+                </div>
+              )}
+
               {reviewable && !busy && (
                 <button
                   type="button"
                   className="document-card-replace"
-                  onClick={() =>
-                    onUpload(type)
-                  }
+                  onClick={() => setReplacementTarget({ type, name, fileName: document.fileName || "Current uploaded file" })}
                 >
-                  Replace file
+                  {failed ? "Retry upload" : "Replace file"}
                 </button>
               )}
 
@@ -189,6 +230,69 @@ export default function DocumentsPanel({
 
       </div>
 
+
+      {replacementTarget && (
+        <div
+          className="replacement-dialog-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setReplacementTarget(null);
+            }
+          }}
+        >
+          <section
+            className="replacement-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="replacement-dialog-title"
+            aria-describedby="replacement-dialog-description"
+          >
+            <div className="replacement-dialog-icon">
+              <FileText size={23} />
+            </div>
+
+            <h3 id="replacement-dialog-title">
+              {uploadStatusByType[replacementTarget.type]?.stage === "failed"
+                ? "Retry document upload?"
+                : `Replace ${replacementTarget.name}?`}
+            </h3>
+
+            <p className="replacement-dialog-current">
+              Current file: <strong>{replacementTarget.fileName}</strong>
+            </p>
+
+            <p
+              id="replacement-dialog-description"
+              className="replacement-dialog-description"
+            >
+              A new file will replace the existing document in this transaction.
+              The new document will go through OCR and extraction again.
+            </p>
+
+            <div className="replacement-dialog-actions">
+              <button
+                type="button"
+                className="replacement-dialog-cancel"
+                onClick={() => setReplacementTarget(null)}
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                className="replacement-dialog-confirm"
+                onClick={() => {
+                  const documentType = replacementTarget.type;
+                  setReplacementTarget(null);
+                  onReplace(documentType);
+                }}
+              >
+                Confirm replacement
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </section>
   );
 }
